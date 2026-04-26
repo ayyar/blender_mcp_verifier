@@ -1,0 +1,43 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Packaging and virtual environments
+build/
+dist/
+*.egg-info/
+.eggs/
+.venv/
+venv/
+env/
+
+# Local environment and editor state
+.env
+.env.*
+!.env.example
+.bashrc
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Generated pipeline artifacts
+output/
+*_outputs/
+wireframe_outputs/
+neon_cat_outputs/
+
+# Blender autosaves/backups from generated scenes
+*.blend1
+*.blend2
+
+# Local skill build scratch space
+.skill_build/
