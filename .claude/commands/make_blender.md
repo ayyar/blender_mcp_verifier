@@ -220,7 +220,10 @@ print(json.dumps(sim, indent=2))
 
 **4d. VLM render check** (hard gate — all phases except phase 1)
 
-Run only if SigLIP2 passed (or was unavailable):
+Run only if SigLIP2 passed (or was unavailable).
+
+For **phases 1–6** use standard scoring (no reference comparison — blueprint is grey clay,
+not a material/texture reference):
 
 ```python
 from blender_vision_critic.verifier import verify_image_claims
@@ -237,15 +240,56 @@ if vlm_claims and render_path.exists():
         output_path=Path("/home/ayyar/src/blender_vision_critic/<subject_slug>_outputs/phase<N>_vlm.json"),
         verify_model="gemini-2.5-flash",
         env_file=Path("/home/ayyar/src/blender_vision_critic/.env"),
+        use_cot=True,
     )
     print(json.dumps({"vlm_passed": vlm_result["passed"], "vlm_score": vlm_result["mean_score"],
                       "summary": vlm_result["runs"][0].get("summary","") if vlm_result["runs"] else ""}, indent=2))
 ```
 
+For **phases 6–7** (material_colors and lights_and_camera), also pass the concept reference:
+
+```python
+    vlm_result = verify_image_claims(
+        image_path=render_path,
+        claims=vlm_claims,
+        output_path=...,
+        verify_model="gemini-2.5-flash",
+        env_file=Path("/home/ayyar/src/blender_vision_critic/.env"),
+        reference_path=Path("/home/ayyar/src/blender_vision_critic/<subject_slug>_outputs/01_initial_reference.png"),
+        use_cot=True,
+    )
+```
+
 - `vlm_passed=False` → **phase failure**. Always retry regardless of anything else.
 - Read the VLM `summary` — it says exactly what looks wrong. Use it to guide the next generation.
 
-**4e. Retry on failure** (up to `max_retries`, fix surgically)
+**4e. Retry on failure — adaptive claims** (up to `max_retries`)
+
+On every VLM failure, **before rebuilding**, run `query_feature_gaps` to get specific
+feedback from comparing the failed render to the concept reference:
+
+```python
+from blender_vision_critic.verifier import query_feature_gaps
+from pathlib import Path
+
+reference_path = Path("/home/ayyar/src/blender_vision_critic/<subject_slug>_outputs/01_initial_reference.png")
+
+if reference_path.exists() and render_path.exists():
+    gaps = query_feature_gaps(
+        render_path=render_path,
+        reference_path=reference_path,
+        subject="<subject>",
+        verify_model="gemini-2.5-flash",
+        env_file=Path("/home/ayyar/src/blender_vision_critic/.env"),
+    )
+    if gaps:
+        print("Adaptive claims for retry:", json.dumps(gaps, indent=2))
+        # Append these gap items to vlm_claims so the retry is scored against them too.
+        vlm_claims = list(vlm_claims) + gaps
+```
+
+Use the gap list to guide exactly what to fix, then rebuild with those specific issues
+as additional acceptance criteria for the retry.
 
 | Failure | Fix |
 |---------|-----|
@@ -256,7 +300,7 @@ if vlm_claims and render_path.exists():
 | Flat texture where reference is tactile | add procedural noise/bump, fabric wrinkles, curve fibers/hair, pebbles, or wood grain |
 | No smooth shading | `bpy.ops.object.shade_smooth()` with object active |
 
-After retry: re-checkpoint, re-render, re-run SigLIP2 + VLM.
+After retry: re-checkpoint, re-render, re-run SigLIP2 + VLM (with the augmented claims).
 
 ### Phase quality gate reference
 
@@ -288,23 +332,51 @@ The bpy phases are structural gates — not the final word on appearance.
    Each claim has `region` + `claim` + `visual_indicator`. Format as verifier claims:
    `"In the {region}: {claim}. Visual indicator: {visual_indicator}"`
 
-   Run via `verify_image_claims` in Python against the rendered PNG:
+   Run via `verify_image_claims` in Python against the rendered PNG.
+   Phase 8 uses reference comparison + CoT reasoning + a stricter 0.75 threshold:
 
    ```python
-   from blender_vision_critic.verifier import verify_image_claims
+   from blender_vision_critic.verifier import verify_image_claims, query_feature_gaps
    from pathlib import Path
+   import json
+
+   subject_slug = "<subject_slug>"
+   subject = "<subject>"
+   render_path = Path(f"/tmp/render_thumbnail.png")
+   reference_path = Path(f"/home/ayyar/src/blender_vision_critic/{subject_slug}_outputs/01_initial_reference.png")
+
    claims = [v["region"] + ": " + v["claim"] + ". Look for: " + v["visual_indicator"]
              for v in handoff["visual_claims"]]
+
    result = verify_image_claims(
-       image_path=Path("/tmp/render_thumbnail.png"),
+       image_path=render_path,
        claims=claims,
-       output_path=Path("<subject>_outputs/08_visual_verification.json"),
+       output_path=Path(f"/home/ayyar/src/blender_vision_critic/{subject_slug}_outputs/08_visual_verification.json"),
        verify_model="gemini-2.5-flash",
-       env_file=Path(".env"),
+       env_file=Path("/home/ayyar/src/blender_vision_critic/.env"),
+       reference_path=reference_path if reference_path.exists() else None,
+       use_cot=True,
+       min_score_threshold=0.75,
    )
+   print(json.dumps({"passed": result["passed"], "mean_score": result["mean_score"],
+                     "failed_claims": len(result.get("failed_claims", []))}, indent=2))
    ```
 
-3. **On error claim failure**: fix the specific visual issue, re-render, re-verify:
+3. **On Phase 8 failure** — run the gap query to get specific adaptive claims, then fix and re-verify:
+
+   ```python
+   if not result["passed"] and reference_path.exists():
+       gaps = query_feature_gaps(
+           render_path=render_path,
+           reference_path=reference_path,
+           subject=subject,
+           verify_model="gemini-2.5-flash",
+           env_file=Path("/home/ayyar/src/blender_vision_critic/.env"),
+       )
+       print("Top gaps identified:", json.dumps(gaps, indent=2))
+       # Fix each gap, re-render, then re-run verify_image_claims with claims + gaps appended.
+   ```
+
    - Part not visible → orbit camera, scale part up, or brighten material
    - Subject too small → move camera closer or increase focal length
    - Colors muddled → increase saturation of BSDF base colors

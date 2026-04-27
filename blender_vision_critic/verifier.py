@@ -362,6 +362,58 @@ def _clean_json_text(text: str) -> str:
     return text
 
 
+def _build_verify_prompt(
+    claims: list[str],
+    granularity: int,
+    *,
+    use_cot: bool,
+    has_reference: bool,
+) -> str:
+    """Build the verification prompt, optionally with CoT reasoning steps."""
+    if has_reference:
+        preamble = (
+            "You are given two images: [A] the concept reference and [B] the Blender render.\n"
+            "Score each claim by comparing the render B to the reference A.\n"
+            "If the reference clearly shows something that the render lacks, score that claim low."
+        )
+    else:
+        preamble = "Verify the render against these claims."
+
+    claims_json = json.dumps(claims, indent=2)
+
+    if use_cot:
+        scoring_instruction = (
+            f"For each claim, reason step-by-step before scoring:\n"
+            f"  OBSERVE: Describe exactly what you see in the relevant region of the render.\n"
+            f"  COMPARE: What does this claim require? How does what you see match or differ"
+            + (" from the reference?" if has_reference else "?") + "\n"
+            f"  SCORE: Give an integer 0-{granularity}.\n"
+            f"Be strict: seeing the right color on a smooth surface when the claim requires\n"
+            f"visible texture should score 2-4, not 8-10."
+        )
+    else:
+        scoring_instruction = (
+            f"Use a {granularity}-point integer score for each claim, where 0 is complete\n"
+            f"failure and {granularity} is complete success. Keep evidence compact and visual."
+        )
+
+    return f"""{preamble}
+
+Claims to verify:
+{claims_json}
+
+{scoring_instruction}
+
+Return only compact JSON with this schema:
+{{
+  "passed": true,
+  "claims": [
+    {{"claim": "...", "passed": true, "score": 0, "confidence": 0.0, "evidence": "..."}}
+  ],
+  "summary": "..."
+}}""".strip()
+
+
 def verify_image_claims(
     *,
     image_path: Path,
@@ -371,30 +423,51 @@ def verify_image_claims(
     env_file: Path,
     granularity: int = DEFAULT_GRANULARITY,
     n_verifications: int = DEFAULT_N_VERIFICATIONS,
+    reference_path: Optional[Path] = None,
+    use_cot: bool = False,
+    min_score_threshold: float = 0.6,
 ) -> dict:
+    """Score a rendered image against a list of visual claims using a VLM.
+
+    Args:
+        image_path: Path to the rendered PNG to evaluate.
+        claims: List of claim strings (WHERE + WHAT format).
+        output_path: Where to write the JSON result.
+        verify_model: Gemini model name.
+        env_file: Path to .env with API key.
+        granularity: Score scale (default 10).
+        n_verifications: Number of independent scoring runs; results are aggregated.
+        reference_path: Optional path to the concept reference image. When provided,
+            the VLM compares the render against the reference for delta scoring instead
+            of scoring the render in isolation.
+        use_cot: When True, the VLM is prompted to OBSERVE → COMPARE → SCORE for each
+            claim before giving a number. Catches self-contradictions like "I see a smooth
+            surface" followed by a high score on a texture claim.
+        min_score_threshold: Mean score required to pass (default 0.6; use 0.75 for
+            Phase 8 final checks where CoT + reference comparison make scores reliable).
+    """
     client = get_genai_client(env_file)
     image = load_image_for_google(image_path)
+    reference_image = load_image_for_google(reference_path) if reference_path else None
+
+    prompt = _build_verify_prompt(
+        claims,
+        granularity,
+        use_cot=use_cot,
+        has_reference=reference_image is not None,
+    )
+
     runs = []
     for rep in range(n_verifications):
-        prompt = f"""
-Verify the image against these decomposed claims:
-{json.dumps(claims, indent=2)}
+        if reference_image is not None:
+            # [A] reference, [B] render — order matches the prompt wording.
+            contents = [prompt, reference_image, image]
+        else:
+            contents = [prompt, image]
 
-Use a {granularity}-point integer score for each claim, where 0 is complete
-failure and {granularity} is complete success. Keep evidence compact and visual.
-
-Return only compact JSON with this schema:
-{{
-  "passed": true,
-  "claims": [
-    {{"claim": "...", "passed": true, "score": 0, "confidence": 0.0, "evidence": "..."}}
-  ],
-  "summary": "..."
-}}
-""".strip()
         response = client.models.generate_content(
             model=verify_model,
-            contents=[prompt, image],
+            contents=contents,
         )
         text = "\n".join(part.text for part in response.parts if part.text).strip()
         try:
@@ -404,13 +477,155 @@ Return only compact JSON with this schema:
         result["rep"] = rep
         runs.append(result)
 
-    aggregate = aggregate_verification_runs(runs, granularity=granularity)
+    aggregate = aggregate_verification_runs(
+        runs, granularity=granularity, min_score_threshold=min_score_threshold
+    )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(json.dumps(aggregate, indent=2) + "\n", encoding="utf-8")
     return aggregate
 
 
-def aggregate_verification_runs(runs: list[dict], *, granularity: int) -> dict:
+def final_visual_claim_strings(handoff: dict) -> list[str]:
+    """Return strict Phase 8 verifier claims from a handoff manifest.
+
+    The handoff stores localized claims as structured dictionaries. This helper
+    is the canonical conversion used by the final render gate so agents do not
+    accidentally replace Phase 8 with broad structural checks.
+    """
+    claims: list[str] = []
+    for item in handoff.get("visual_claims", []):
+        if isinstance(item, str):
+            text = item.strip()
+            if text:
+                claims.append(text)
+            continue
+        if not isinstance(item, dict):
+            continue
+        region = str(item.get("region", "")).strip()
+        claim = str(item.get("claim", "")).strip()
+        indicator = str(item.get("visual_indicator", "")).strip()
+        if not claim:
+            continue
+        if region and indicator:
+            claims.append(f"{region}: {claim}. Look for: {indicator}")
+        elif region:
+            claims.append(f"{region}: {claim}")
+        elif indicator:
+            claims.append(f"{claim}. Look for: {indicator}")
+        else:
+            claims.append(claim)
+    return claims
+
+
+def verify_final_handoff_render(
+    *,
+    handoff_path: Path,
+    render_path: Path,
+    output_path: Path | None = None,
+    verify_model: str = "gemini-2.5-flash",
+    env_file: Path = Path(".env"),
+    min_score_threshold: float = 0.75,
+    verify_fn=verify_image_claims,
+) -> dict:
+    """Run the mandatory Phase 8 visual gate for a Blender handoff render.
+
+    This is intentionally stricter than the SigLIP2 structural pre-filter. A
+    broad similarity score cannot verify subject-specific claims such as "tree
+    foliage is not a blob" or "water has actual mirrored pavilion shapes."
+    """
+    handoff = json.loads(handoff_path.read_text(encoding="utf-8"))
+    claims = final_visual_claim_strings(handoff)
+    if not claims:
+        raise ValueError(f"{handoff_path} has no visual_claims to verify")
+
+    if output_path is None:
+        output_path = handoff_path.parent / "08_visual_verification.json"
+
+    reference_path = None
+    raw_reference = handoff.get("reference_image")
+    if raw_reference:
+        candidate = Path(raw_reference)
+        if not candidate.is_absolute():
+            candidate = handoff_path.parent / candidate
+        if candidate.exists():
+            reference_path = candidate
+    if reference_path is None:
+        candidate = handoff_path.parent / "01_initial_reference.png"
+        if candidate.exists():
+            reference_path = candidate
+
+    return verify_fn(
+        image_path=render_path,
+        claims=claims,
+        output_path=output_path,
+        verify_model=verify_model,
+        env_file=env_file,
+        reference_path=reference_path,
+        use_cot=True,
+        min_score_threshold=min_score_threshold,
+    )
+
+
+def query_feature_gaps(
+    *,
+    render_path: Path,
+    reference_path: Path,
+    subject: str,
+    verify_model: str,
+    env_file: Path,
+    max_gaps: int = 5,
+) -> list[str]:
+    """Ask the VLM what features visible in the reference are missing or degraded in the render.
+
+    Returns a list of up to max_gaps specific gap descriptions. Each item is a
+    concrete string suitable for appending to vlm_criteria on the next retry, e.g.:
+      "outer surface shows pebbled/bumpy skin texture — currently appears smooth"
+      "open cockpit cavity with seats visible from above — currently a closed solid"
+
+    These adaptive claims focus retry compute on the actual failure modes for this
+    specific generation, making each retry smarter than the last.
+    """
+    client = get_genai_client(env_file)
+    reference_image = load_image_for_google(reference_path)
+    render_image = load_image_for_google(render_path)
+
+    prompt = (
+        f"You are evaluating a Blender 3D model of: {subject}\n\n"
+        f"Image [A] is the concept reference. Image [B] is the current render.\n\n"
+        f"List the {max_gaps} most important features that are clearly visible in the "
+        f"reference [A] but are absent, wrong, degraded, or insufficiently detailed in "
+        f"the render [B].\n\n"
+        f"For each gap, be specific:\n"
+        f"  - What feature is missing or wrong (e.g. 'pebbled skin texture', 'open cockpit interior')\n"
+        f"  - Where it should appear (region of the render)\n"
+        f"  - What is there instead (e.g. 'smooth surface', 'closed solid')\n\n"
+        f"Return only a JSON array of strings, each a self-contained claim suitable for "
+        f"a verification rubric. Example:\n"
+        f'["outer shell shows pebbled bumpy texture visible as small irregular raised points — currently smooth", '
+        f'"cockpit cavity is open with seats and steering wheel visible — currently a closed solid"]\n\n'
+        f"Return only the JSON array, no prose."
+    )
+
+    try:
+        response = client.models.generate_content(
+            model=verify_model,
+            contents=[prompt, reference_image, render_image],
+        )
+        text = "\n".join(part.text for part in response.parts if part.text).strip()
+        gaps = json.loads(_clean_json_text(text))
+        if isinstance(gaps, list):
+            return [str(g) for g in gaps[:max_gaps]]
+    except Exception:
+        pass
+    return []
+
+
+def aggregate_verification_runs(
+    runs: list[dict],
+    *,
+    granularity: int,
+    min_score_threshold: float = 0.6,
+) -> dict:
     if not runs:
         return {"passed": False, "runs": [], "mean_score": None}
     scores = []
@@ -432,8 +647,13 @@ def aggregate_verification_runs(runs: list[dict], *, granularity: int) -> dict:
             scores.append(score)
     mean_score = sum(scores) / len(scores) if scores else None
     return {
-        "passed": bool(mean_score is not None and mean_score >= 0.6 and not failed_claims),
+        "passed": bool(
+            mean_score is not None
+            and mean_score >= min_score_threshold
+            and not failed_claims
+        ),
         "mean_score": mean_score,
+        "min_score_threshold": min_score_threshold,
         "failed_claims": failed_claims,
         "runs": runs,
     }

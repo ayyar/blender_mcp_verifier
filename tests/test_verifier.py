@@ -9,8 +9,10 @@ from blender_vision_critic.verifier import (
     aggregate_verification_runs,
     check_scene_part_integrity,
     compare_view_set,
+    final_visual_claim_strings,
     split_blueprint_sheet,
     stage_claims,
+    verify_final_handoff_render,
     verification_score,
 )
 
@@ -189,6 +191,64 @@ class VerifierTest(absltest.TestCase):
         )
 
         self.assertTrue(result["passed"])
+
+    def test_final_visual_claim_strings_preserve_region_and_indicator(self):
+        claims = final_visual_claim_strings({
+            "visual_claims": [
+                {
+                    "region": "water surface",
+                    "claim": "water shows mirrored pavilion shapes",
+                    "visual_indicator": "inverted gold and dark roof colors aligned below the building",
+                }
+            ]
+        })
+
+        self.assertEqual(
+            claims,
+            [
+                "water surface: water shows mirrored pavilion shapes. Look for: inverted gold and dark roof colors aligned below the building"
+            ],
+        )
+
+    def test_verify_final_handoff_render_uses_strict_threshold_and_reference(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            handoff_path = tmp_path / "03_blender_handoff.json"
+            render_path = tmp_path / "08_final.png"
+            reference_path = tmp_path / "01_initial_reference.png"
+            render_path.write_bytes(b"fake")
+            reference_path.write_bytes(b"fake-ref")
+            handoff_path.write_text(
+                json.dumps({
+                    "visual_claims": [
+                        {
+                            "region": "trees",
+                            "claim": "trees are not blob placeholders",
+                            "visual_indicator": "branching limbs and clustered leaves",
+                        }
+                    ]
+                }),
+                encoding="utf-8",
+            )
+            calls = []
+
+            def fake_verify(**kwargs):
+                calls.append(kwargs)
+                return {"passed": False, "mean_score": 0.5}
+
+            result = verify_final_handoff_render(
+                handoff_path=handoff_path,
+                render_path=render_path,
+                env_file=tmp_path / ".env",
+                verify_fn=fake_verify,
+            )
+
+            self.assertFalse(result["passed"])
+            self.assertLen(calls, 1)
+            self.assertEqual(calls[0]["min_score_threshold"], 0.75)
+            self.assertTrue(calls[0]["use_cot"])
+            self.assertEqual(calls[0]["reference_path"], reference_path)
+            self.assertIn("not blob placeholders", calls[0]["claims"][0])
 
 
 if __name__ == "__main__":

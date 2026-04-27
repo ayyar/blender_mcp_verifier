@@ -508,21 +508,93 @@ BAD (hardcoded shape assumptions that may contradict the reference):
 ──────────────────────────────────────────────────────────────────────────────
 PHASE 8 — visual_appearance (final VLM check on rendered thumbnail)
 
-6-10 LOCALIZED visual claims describing what should be VISIBLE in the final render
-and companion orthographic views. WHERE + WHAT format. Derive descriptions from
-the reference images, not the name.
+⚠  FEATURE INVENTORY FIRST — before writing visual_claims, list every observable
+feature in the reference image: textures, colors, markings, fine details, visible
+interior elements, structural relationships. Each listed feature MUST become at
+least one visual claim. Do not summarise multiple features into one vague claim.
 
-Required final-claim coverage:
-  • at least two silhouette claims covering different views from the blueprint
-    (for example front + side, or side + rear)
-  • at least one texture/tactile claim for the dominant material
-  • at least one continuity/attachment claim for each important support or joint
-  • at least one localized visibility claim for each visually important part
-  • for any atomic decorated part, at least one claim that says the decoration
-    reads as surface detail on that part, not separate floating trim
-  • for vehicle-like subjects, blocking localized claims for the cockpit
-    details (seats/headrests, steering wheel), front/rear lights, windshield,
-    and the exact wheel count/placement visible in side view
+15-25 LOCALIZED visual claims (WHERE + WHAT format), derived from reference images.
+For complex subjects (trees, characters, vehicles) use 20-25. Simple subjects: 15.
+
+FIVE-CATEGORY COVERAGE — every Phase 8 visual_claims list must include at least
+2 claims in EACH of the following spatial categories. Tag each claim's
+visual_indicator with the category name so the verifier can audit coverage.
+
+  L1 GLOBAL SILHOUETTE — overall shape/massing matches reference from multiple
+     views; checking from a single camera angle is not sufficient.
+     Example: "front view: subject silhouette matches the reference — same height-to-
+     width ratio and dominant curvature; not a blob or block approximation."
+
+  L2 PART PLACEMENT — parts occupy the correct spatial regions relative to each
+     other; interior elements are inside the shell; supports are below the load.
+     Example: "upper center: pit pillow is visible inside the shell cavity, not
+     floating outside or obscured by the outer shell."
+
+  L3 CONTINUITY / JOINTS — every connects_to pair visibly touches with no air gap,
+     no impossible overlap, no floating piece.
+     Example: "lower region: all four legs visibly contact the shell underside —
+     no leg floats or has a visible gap at the attachment point."
+
+  L4 SURFACE DETAIL — texture, material quality, and fine features on each part
+     match the reference. Rejecting a correct color on a smooth surface when the
+     reference shows bumps/grain/fabric IS the right call here.
+     Example: "outer shell surface: pebbled bumpy texture visible as small irregular
+     raised points across the entire shell exterior — not smooth, not painted."
+
+  L5 PHYSICAL CONSISTENCY — no floating geometry, no parts clipping through each
+     other impossibly, no missing mass that should be present.
+     Example: "overall: no parts are visibly detached, floating mid-air, or
+     intersecting through solid volumes they should not penetrate."
+
+PER-PART COVERAGE — every part listed in `parts` must have at least one visual
+claim in visual_claims. The claim must reference the part's texture_hint and
+describe the most visually distinctive feature observed in the reference image.
+A part with no claim is an unchecked part — it will never be verified.
+
+TEXTURE CLAIMS MUST BE SPECIFIC — do not write "texture visible" or "material
+present." Name the exact surface quality:
+  • Avocado skin: "irregular small bumps/pebbles raised from the surface — not smooth"
+  • Wood: "directional grain lines or striping pattern — not uniform flat color"
+  • Fabric/plush: "soft nap, visible fiber direction, or gentle wrinkles — not hard plastic"
+  • Metal: "sharp clean bevels, reflective highlights — not rounded or rubbery"
+  • Bark: "directional ridges or furrow lines running vertically — not uniform cylinder"
+  • Reflective water: "recognizable mirrored shapes of nearby objects are visible
+    on the water surface, distorted by ripples — not just blue/teal color or
+    painted white streaks"
+  • Flower petals: "distinct petal shapes with pointed tips and visible seams between
+    petals — not uniform spheres or smooth blobs"
+
+For organic subjects (trees, plants, fur, fabric), the L4 texture claim MUST
+distinguish the specific geometric pattern (petals, grain, fibers, ridges) from
+a flat color match. A claim that passes on correct color but wrong geometry is
+not a valid L4 claim.
+
+TREE AND FOLIAGE QUALITY — tree claims must reject lollipop/sphere placeholders.
+If the subject includes trees, maples, pines, forest, foliage, leaves, or garden
+plants, visual_claims and verification_steps MUST require:
+  • visible tapering trunk plus branching limbs or branch stubs supporting the
+    foliage — not a lone cylinder with a sphere on top
+  • many small leaf clusters, leaf planes, needles, or irregular canopy lobes
+    with broken silhouette — not one smooth ball/blob canopy
+  • bark/branch texture distinct from foliage material
+
+WATER REFLECTION QUALITY — water claims must reject fake highlight marks. If the
+subject includes water, pond, lake, river, wet ground, mirror, or reflections,
+visual_claims and verification_steps MUST require:
+  • clear mirrored silhouettes/colors of the main subject and nearby trees on the
+    water plane, vertically aligned under the real objects
+  • ripple distortion or wave normal detail that bends the reflected shapes
+  • failure if the water is only a flat colored plane, transparent sheet, or a
+    few unrelated white strokes with no mirrored subject/tree forms
+
+FINE-DETAIL RETENTION — small but visually distinctive elements in the reference
+must each have their own localized visibility claim (severity "error"). These are
+never optional:
+  • Vehicle interior: seats, headrests, steering wheel, windshield (separate claims)
+  • Vehicle exterior: headlights/taillights with specific shape (separate claims)
+  • Weapon: blade/guard junction, grip wrap pattern, pommel attachment
+  • Tree/plant: individual blossom petal structure, branch taper direction
+  • Any glowing/transparent element: distinct emissive or refractive quality
 
 One claim per distinct part. Severity "error" = must fix; "warning" = log only.
 
@@ -988,9 +1060,103 @@ def _ensure_blade_weapon_detail_coverage(plan: BlenderPlan) -> BlenderPlan:
     return plan
 
 
+_TREE_TERMS = re.compile(r"(tree|maple|pine|foliage|leaf|leaves|forest|plant|garden)", re.I)
+_WATER_TERMS = re.compile(r"(water|pond|lake|river|reflection|reflective|mirror)", re.I)
+
+
+def _ensure_environment_detail_coverage(plan: BlenderPlan) -> BlenderPlan:
+    """Add hard negative checks for common environment false positives.
+
+    Broad VLM/SigLIP checks often accept a scene that contains the right colored
+    blobs: red spheres can pass as "fall trees" and teal planes can pass as
+    "water." These backstops make tree morphology and actual reflected shapes
+    explicit whenever the subject or part catalog indicates they matter.
+    """
+    names_and_hints = " ".join(
+        [plan.subject]
+        + [
+            f"{part.name} {part.texture_hint} {part.detail_policy}"
+            for part in plan.parts
+        ]
+    )
+    has_trees = bool(_TREE_TERMS.search(names_and_hints))
+    has_water = bool(_WATER_TERMS.search(names_and_hints))
+
+    tree_parts = [
+        part.name for part in plan.parts
+        if _TREE_TERMS.search(f"{part.name} {part.texture_hint} {part.detail_policy}")
+    ]
+    water_parts = [
+        part.name for part in plan.parts
+        if _WATER_TERMS.search(f"{part.name} {part.texture_hint} {part.detail_policy}")
+    ]
+
+    if has_trees and tree_parts:
+        for phase in plan.phases:
+            if phase.name in ("secondary_masses", "geometry_quality", "material_colors"):
+                _append_unique(
+                    phase.vlm_criteria,
+                    "Trees must read as trees: visible tapering trunks plus branching limbs or branch stubs supporting irregular leaf/needle clusters; reject lollipop placeholders, single sphere/blob canopies, or lone cylinders with colored balls.",
+                )
+        _append_step_once(plan.verification_steps, VerificationStep(
+            id="tree_morphology_not_blobs",
+            name="Tree morphology rejects blob canopies",
+            kind="geometry_quality",
+            target_parts=tree_parts,
+            views=["front", "side", "3/4"],
+            depends_on=[],
+            evidence=["render", "vlm", "object_mask"],
+            claims=[
+                "Each foreground tree has a visible tapering trunk and branching limbs or branch stubs supporting the canopy.",
+                "Foliage is made of many small leaf clusters, leaf planes, needle tiers, or irregular canopy lobes with a broken silhouette.",
+                "No required tree is represented as a single smooth sphere/blob sitting on a simple cylinder.",
+                "Bark/branch material is visually distinct from foliage material.",
+            ],
+            max_retries=3,
+        ))
+        _append_visual_claim_once(plan.visual_claims, VisualClaim(
+            region="foreground and background trees",
+            claim="trees have tapering trunks, visible branch structure, and irregular clustered foliage rather than sphere/blob placeholders",
+            visual_indicator="many small leaf or needle clusters create a broken canopy silhouette; branch/trunk forms support the foliage; not a smooth ball on a cylinder",
+            severity="error",
+        ))
+
+    if has_water and water_parts:
+        for phase in plan.phases:
+            if phase.name in ("material_colors", "lights_and_camera"):
+                _append_unique(
+                    phase.vlm_criteria,
+                    "Water must show real reflections: recognizable mirrored pavilion/tree shapes aligned below the source objects and distorted by ripple/wave detail; reject flat teal planes or unrelated white streak marks.",
+                )
+        _append_step_once(plan.verification_steps, VerificationStep(
+            id="water_reflection_actual_mirrors",
+            name="Water reflection contains mirrored scene shapes",
+            kind="material",
+            target_parts=water_parts,
+            views=["front", "3/4"],
+            depends_on=[],
+            evidence=["render", "vlm", "material_id"],
+            claims=[
+                "The water contains recognizable mirrored silhouettes or color bands from the pavilion and nearby trees.",
+                "Reflected shapes are vertically aligned under the real objects and visibly distorted by ripple/wave detail.",
+                "The water is not merely a flat blue/teal plane, transparent sheet, or a few painted white highlight strokes.",
+            ],
+            max_retries=3,
+        ))
+        _append_visual_claim_once(plan.visual_claims, VisualClaim(
+            region="water surface below the pavilion and trees",
+            claim="water shows recognizable distorted mirror reflections of the pavilion and trees, not just flat color or painted streaks",
+            visual_indicator="gold/dark roof and red/yellow/green tree shapes appear inverted or stretched on the pond surface and align below the real objects",
+            severity="error",
+        ))
+
+    return plan
+
+
 def _ensure_subject_detail_coverage(plan: BlenderPlan) -> BlenderPlan:
     plan = _ensure_vehicle_detail_coverage(plan)
     plan = _ensure_blade_weapon_detail_coverage(plan)
+    plan = _ensure_environment_detail_coverage(plan)
     return plan
 
 

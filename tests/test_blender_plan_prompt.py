@@ -26,6 +26,14 @@ class BlenderPlanPromptTest(absltest.TestCase):
         self.assertIn("Continuity verification is mandatory", prompt)
         self.assertIn("no visible gap", prompt)
 
+    def test_prompt_rejects_blob_trees_and_fake_water_streaks(self):
+        prompt = blender_plan._PLAN_PROMPT
+
+        self.assertIn("TREE AND FOLIAGE QUALITY", prompt)
+        self.assertIn("not a lone cylinder with a sphere on top", prompt)
+        self.assertIn("WATER REFLECTION QUALITY", prompt)
+        self.assertIn("few unrelated white strokes", prompt)
+
     def test_prompt_requires_atomic_part_detail_policy(self):
         prompt = blender_plan._PLAN_PROMPT
 
@@ -244,6 +252,68 @@ class BlenderPlanPromptTest(absltest.TestCase):
         self.assertTrue(any(step.id == "blade_weapon_continuity" for step in plan.verification_steps))
         self.assertTrue(any("guard and blade junction" in claim.region for claim in plan.visual_claims))
         self.assertTrue(any("wrap detail conforms" in claim.claim for claim in plan.visual_claims))
+
+    def test_environment_plan_adds_tree_and_water_backstops(self):
+        plan = blender_plan._parse_plan(
+            "kinkakuji with red maples and water reflections",
+            """
+            {
+              "parts": [
+                {
+                  "name": "Water_Surface",
+                  "connects_to": [],
+                  "color_hint": "#304040",
+                  "texture_hint": "reflective pond water"
+                },
+                {
+                  "name": "Maple_Tree_R1",
+                  "connects_to": [],
+                  "color_hint": "#FF0000",
+                  "texture_hint": "dense red maple leaves and bark"
+                }
+              ],
+              "phases": [
+                {
+                  "phase_num": 3,
+                  "name": "secondary_masses",
+                  "description": "add environment",
+                  "build_hints": [],
+                  "verify_intro": "",
+                  "max_retries": 1,
+                  "max_generations": 1,
+                  "vlm_criteria": [],
+                  "rubric": []
+                },
+                {
+                  "phase_num": 6,
+                  "name": "material_colors",
+                  "description": "materials",
+                  "build_hints": [],
+                  "verify_intro": "",
+                  "max_retries": 1,
+                  "max_generations": 1,
+                  "vlm_criteria": [],
+                  "rubric": []
+                }
+              ],
+              "verification_steps": [],
+              "visual_claims": []
+            }
+            """,
+        )
+
+        step_ids = {step.id for step in plan.verification_steps}
+        self.assertIn("tree_morphology_not_blobs", step_ids)
+        self.assertIn("water_reflection_actual_mirrors", step_ids)
+        self.assertTrue(any("sphere/blob placeholders" in claim.claim for claim in plan.visual_claims))
+        self.assertTrue(any("painted streaks" in claim.claim for claim in plan.visual_claims))
+        phase_text = " ".join(
+            criterion
+            for phase in plan.phases
+            for criterion in phase.vlm_criteria
+        )
+        self.assertIn("reject lollipop placeholders", phase_text)
+        self.assertIn("reject flat teal planes", phase_text)
 
     def test_fallback_plan_has_no_bpy_rubrics_or_vertical_secondary_rule(self):
         plan = blender_plan.fallback_plan("ninja gaiden katana")
