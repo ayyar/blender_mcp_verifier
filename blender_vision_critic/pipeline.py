@@ -39,6 +39,9 @@ class Pipeline:
         return PCollection(label, elements)
 
 
+ProgressCallback = Callable[[str, str, Optional["StageResult"]], None]
+
+
 class MapStageDoFn(PTransform):
     """Beam-like map transform: one Stage in, one StageResult out."""
 
@@ -47,10 +50,12 @@ class MapStageDoFn(PTransform):
         config: PipelineConfig,
         image_path: Optional[Path],
         log: Callable[[str], None],
+        progress_callback: Optional[ProgressCallback] = None,
     ):
         self.config = config
         self.image_path = image_path
         self.log = log
+        self.progress_callback = progress_callback
 
     def expand(self, label: str, pcoll: PCollection) -> PCollection:
         results = []
@@ -58,13 +63,18 @@ class MapStageDoFn(PTransform):
             results.append(self.process(stage))
         return PCollection(label, results)
 
+    def _notify(self, name: str, status: str, result: Optional[StageResult]) -> None:
+        if self.progress_callback is not None:
+            self.progress_callback(name, status, result)
+
     def process(self, stage: Stage) -> StageResult:
         output_path = self.config.output_dir / f"{stage.name}.png"
         notes_path = output_path.with_suffix(".txt")
         verification_path = self.config.output_dir / f"{stage.name}.verification.json"
+        self._notify(stage.name, "running", None)
         try:
             if self.config.dry_run:
-                return StageResult(
+                result = StageResult(
                     name=stage.name,
                     prompt=stage.prompt,
                     image_path=None,
@@ -72,6 +82,8 @@ class MapStageDoFn(PTransform):
                     verification_path=None,
                     status="planned",
                 )
+                self._notify(stage.name, "planned", result)
+                return result
             if self.image_path is None:
                 raise RuntimeError("MapStageDoFn requires an input image path.")
             self.log(f"[MapStageDoFn] {stage.name} -> {output_path}")
@@ -99,7 +111,7 @@ class MapStageDoFn(PTransform):
                     n_verifications=self.config.n_verifications,
                 )
                 wrote_verification = str(verification_path)
-            return StageResult(
+            result = StageResult(
                 name=stage.name,
                 prompt=stage.prompt,
                 image_path=str(output_path),
@@ -107,8 +119,10 @@ class MapStageDoFn(PTransform):
                 verification_path=wrote_verification,
                 status="ok",
             )
+            self._notify(stage.name, "ok", result)
+            return result
         except Exception as exc:
-            return StageResult(
+            result = StageResult(
                 name=stage.name,
                 prompt=stage.prompt,
                 image_path=str(output_path) if output_path.exists() else None,
@@ -119,6 +133,8 @@ class MapStageDoFn(PTransform):
                 status="error",
                 error=str(exc),
             )
+            self._notify(stage.name, "error", result)
+            return result
 
 
 class ReduceManifestDoFn(PTransform):
@@ -138,6 +154,7 @@ def run_wireframe_beam_pipeline(
     config: PipelineConfig,
     image_path: Path,
     log: Callable[[str], None] = print,
+    progress_callback: Optional[ProgressCallback] = None,
 ) -> dict:
     all_stages = list(iter_stages(config.subject, config.mode))
     stages = select_stages(
@@ -150,7 +167,7 @@ def run_wireframe_beam_pipeline(
     pipeline = Pipeline("NanoBananaWireframePipeline", log=log)
     mapped = (
         pipeline.create("CreateStages", stages)
-        .apply("MapStageDoFn", MapStageDoFn(config, image_path, log=log))
+        .apply("MapStageDoFn", MapStageDoFn(config, image_path, log=log, progress_callback=progress_callback))
     )
     reduced = mapped.apply("ReduceManifestDoFn", ReduceManifestDoFn(config, log=log))
     return reduced.elements[0]

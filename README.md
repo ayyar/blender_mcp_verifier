@@ -1,316 +1,150 @@
 # Blender Vision Critic
 
-This repo is an early prototype for efficient verifier and reference-generation tools for Blender agents.
+Build-and-verify tooling for Blender agents.
 
-The core idea is to avoid sending every Blender screenshot to a large VLM. Blender already has stronger ground-truth signals: scene graphs, transforms, mesh data, material graphs, render passes, object masks, depth, normals, and camera projections. A good critic should use those first, then escalate to local CV or VLM calls only when needed.
+The repo generates visual references and a Blender handoff manifest. An agent
+then builds the scene in Blender, checkpoints progress, and verifies the result
+with subject-specific evidence: multi-view silhouettes, part continuity,
+texture/material checks, and localized visual claims.
 
 ## Quickstart
 
-There is one thing to remember.
-
-In Codex, say:
-
-```text
-$blender-vision-critic make a green neon cat
+```bash
+cd /home/ayyar/src/blender_vision_critic
+python3 -m pip install -e ".[api,ui]"
 ```
 
-That is the product experience. One sentence. The skill handles the rest:
-
-1. Generate an initial Nano Banana reference.
-2. Write a manifest of what happened.
-3. Create a Blender MCP handoff.
-4. Build or update the Blender scene.
-5. Inspect, render, verify, and report the artifacts.
-
-For a dry run that does not call Gemini:
-
-```text
-$blender-vision-critic plan making a green neon cat without API calls
-```
-
-At the command line, the same idea is:
+Set one API key:
 
 ```bash
-python3 scripts/nano_banana_wireframe_pipeline.py \
-  --make "green neon cat"
+export GEMINI_API_KEY="..."
+# or put GEMINI_API_KEY=... in .env
+```
+
+Start Blender with the MCP add-on connected.
+
+## Use
+
+### Claude Code
+
+```
+/make_blender an avocado chair
+```
+
+That's it. The slash command handles the full workflow: reference image → build plan → Blender build → verify → report.
+
+### Codex
+
+```
+$blender-vision-critic make an avocado chair
+```
+
+Dry run (no API calls):
+
+```
+$blender-vision-critic plan making an avocado chair without API calls
+```
+
+### Command line
+
+```bash
+python3 -m blender_vision_critic.cli --make "an avocado chair"
 ```
 
 Dry run:
 
 ```bash
-python3 scripts/nano_banana_wireframe_pipeline.py \
-  --make "green neon cat" \
-  --dry_run
+python3 -m blender_vision_critic.cli --make "an avocado chair" --dry_run
 ```
 
-The default output folder is:
+## Prerequisites
 
-```text
-output/
-  01_initial_reference.png
-  02_initial_reference_verification.json
-  03_blender_handoff.json
-  make_manifest.json
+- Python 3.9+
+- Blender running with the MCP add-on enabled and connected
+- `GEMINI_API_KEY` or `GOOGLE_API_KEY` in the environment or `.env`
+
+## What Happens
+
+1. Generate references:
+   - `01_initial_reference.png`
+   - `01_silhouette_blocks.png`
+   - `04_blueprint_views.png`
+
+2. Write `03_blender_handoff.json`.
+
+   Important fields:
+   - `parts`: exact bpy object names, adjacency, color hints, texture hints
+   - `phases`: fixed build scaffold
+   - `verification_steps`: dynamic subject-specific verification graph
+   - `visual_claims`: final localized VLM claims
+
+3. Build in Blender from the handoff.
+
+4. Verify with layered evidence:
+   - multi-view SigLIP2 similarity for front/side/rear/3/4 silhouette checks
+   - VLM checks for localized visual claims
+   - Blender scene data for object presence, transforms, materials, and contacts
+
+The fixed `phases` list gives the broad order. The dynamic
+`verification_steps` graph is the real acceptance contract for the subject.
+
+A single beauty render is not enough. If the blueprint has multiple views, the
+agent verifies multiple views. If the reference is furry, plush, pebbled, or
+wooden, the material must show that texture. If parts touch in the reference,
+the model must not leave visible gaps or floating supports.
+
+## Output files
+
+```
+<subject>_outputs/
+  01_initial_reference.png       reference image
+  01_silhouette_blocks.png       primitive mass reference
+  04_blueprint_views.png         front/side/rear/3/4 blueprint
+  03_blender_handoff.json        parts + phases + verification_steps + visual_claims
+  make_manifest.json             pipeline summary
+  08_visual_verification.json    final VLM scores (after build)
+
+/tmp/blender_ckpts/
+  phase_01.blend                 checkpoint after each phase passes
+  phase_02.blend
+  ...
 ```
 
-## Contents
-
-- `prompt.txt`: original design prompt.
-- `solution.md`: architecture notes for Blender-grounded verification.
-- `blender_vision_critic/`: Gemini/Nano Banana helper package for staged low-poly reference generation, optional stage verification, a Beam-like map/reduce runner, and a small GUI.
-- `scripts/nano_banana_wireframe_pipeline.py`: thin wrapper for installed/package-aware environments.
-
-## Setup
-
-Use Python 3.9+.
-
-For dry runs, only `absl-py` is required:
+## Development
 
 ```bash
+# Compile check
+python3 -m compileall blender_vision_critic tests
+
+# Unit tests — never call Gemini or Blender
+python3 -m unittest discover -s tests -v
+
+# CLI help
 python3 -m blender_vision_critic.cli --help
 ```
 
-The package also exposes a `nano-banana-wireframe` console script after installation.
+## Architecture
 
-For Gemini/Nano Banana API calls:
-
-```bash
-python3 -m pip install google-genai pillow
 ```
+blender_vision_critic/
+  blender_plan.py     BlenderPlan, BuildPhase, VerificationStep, VisualClaim, PartSpec
+                      generate_plan() → Gemini text → subject-specific JSON plan
+                      fallback_plan() → offline plan for dry runs
+  examples.py         run_make_workflow: reference image + plan generation
+  pipeline.py         Beam-like MapStageDoFn / ReduceManifestDoFn for wireframe stages
+  stages/             Image-generation stage prompts
+    reduction.py      reduction_stages (silhouette + blueprint references)
+    build_up.py       build_up_stages (05-07)
+    selection.py      iter_stages — modes: reduce / build / both / segmented
+  verifier.py         verify_image_claims + multi-view SigLIP helpers
+  gemini_client.py    call_gemini_text_to_image, call_gemini_image_edit, call_gemini_text
+  rich_progress.py    live Rich terminal progress tree
 
-Set an API key in the environment:
-
-```bash
-export GEMINI_API_KEY="..."
+.claude/commands/make_blender.md   /make_blender slash command definition
 ```
-
-Or put it in `.env`:
-
-```bash
-GEMINI_API_KEY=...
-```
-
-The script reads `.env` only if `GEMINI_API_KEY` or `GOOGLE_API_KEY` is not already set.
-
-## Nano Banana Pipeline
-
-The script turns a reference image into staged modeling references:
-
-- silhouette/block-out sheet
-- extreme low-poly wireframe
-- medium low-poly wireframe
-- multi-view blueprint
-- primitive build-up pass
-- bevel/cut build-up pass
-- final low-poly target
-
-For the one-command path, use `--make`:
-
-```bash
-python3 scripts/nano_banana_wireframe_pipeline.py \
-  --make "green neon cat"
-```
-
-This writes the default output directory:
-
-```text
-output/
-  01_initial_reference.png
-  02_initial_reference_verification.json
-  03_blender_handoff.json
-  make_manifest.json
-```
-
-Use `--dry_run` to inspect the planned prompt and handoff without calling Gemini:
-
-```bash
-python3 scripts/nano_banana_wireframe_pipeline.py \
-  --make "green neon cat" \
-  --dry_run
-```
-
-Generate one image directly from text:
-
-```bash
-python3 scripts/nano_banana_wireframe_pipeline.py \
-  --prompt "Create a clean square image of a cute red non-cat creature. It should be clearly not a cat." \
-  --output_dir red_non_cat_outputs \
-  --output_name 01_red_non_cat.png
-```
-
-Generate and verify semicolon-separated claims:
-
-```bash
-python3 scripts/nano_banana_wireframe_pipeline.py \
-  --prompt "Create a clean square image of a cute red non-cat creature. It should be clearly not a cat." \
-  --output_dir red_non_cat_outputs \
-  --output_name 01_red_non_cat.png \
-  --verify_claims "The image is mostly red;The subject is not a cat;The image has no text"
-```
-
-Run a prompt-only dry run:
-
-```bash
-python3 -m blender_vision_critic.cli reference.png \
-  --subject "red sports car" \
-  --dry_run
-```
-
-Run the image-generation pipeline:
-
-```bash
-python3 -m blender_vision_critic.cli reference.png \
-  --subject "red sports car"
-```
-
-Run only reduction stages:
-
-```bash
-python3 -m blender_vision_critic.cli reference.png \
-  --subject "red sports car" \
-  --mode reduce
-```
-
-Run only the first two selected stages:
-
-```bash
-python3 -m blender_vision_critic.cli reference.png \
-  --subject "red sports car" \
-  --max_stages 2
-```
-
-Run exact stages:
-
-```bash
-python3 -m blender_vision_critic.cli reference.png \
-  --subject "red sports car" \
-  --stages 01_silhouette_blocks,04_blueprint_views
-```
-
-Use the faster original Nano Banana model:
-
-```bash
-python3 -m blender_vision_critic.cli reference.png \
-  --subject "red sports car" \
-  --model gemini-2.5-flash-image
-```
-
-## Beam-Like Map/Reduce Shape
-
-The script is intentionally named like a tiny local Apache Beam-style pipeline:
-
-```text
-Pipeline("NanoBananaWireframePipeline")
-  -> CreateStages
-  -> MapStageDoFn
-  -> ReduceManifestDoFn
-```
-
-The map phase runs each selected stage and writes one image per stage. The reduce phase writes:
-
-```text
-output/pipeline_manifest.json
-```
-
-The manifest records:
-
-- pipeline name
-- selected stages
-- model names
-- per-stage image paths
-- per-stage verification paths when enabled
-- aggregate success/error counts
-- mean verification score when verifier outputs are available
-
-## Stage Verification
-
-Add `--verify_stages` to run a Gemini vision verifier after each generated stage:
-
-```bash
-python3 -m blender_vision_critic.cli reference.png \
-  --subject "red sports car" \
-  --verify_stages
-```
-
-The current verifier is lightweight but exposes LLM-as-a-Verifier-style controls: `--criteria_count`, `--n_verifications`, and `--granularity`. It checks decomposed criteria such as modeling usefulness, requested stage abstraction, silhouette/proportions, geometry separability, and visual artifacts. Future Blender-native verification should use actual scene data, depth, normals, object masks, material values, and render passes.
-
-## GUI
-
-Open the Tkinter GUI:
-
-```bash
-python3 -m blender_vision_critic.cli --ui
-```
-
-The GUI exposes the same pipeline controls:
-
-- input image
-- subject
-- output directory
-- mode
-- image model
-- verifier model
-- `.env` path
-- exact stage names
-- max stages
-- dry run
-- per-stage verification
-
-By default, command-line runs exit when complete. To open or leave the GUI running after a command-line run:
-
-```bash
-python3 -m blender_vision_critic.cli reference.png \
-  --subject "red sports car" \
-  --leave_ui_running
-```
-
-## Hello World Example
-
-Run the built-in image/edit/verify smoke test:
-
-```bash
-python3 -m blender_vision_critic.cli \
-  --example neon-cat \
-  --output_dir neon_cat_outputs
-```
-
-It performs:
-
-1. Generate a pink neon cat.
-2. Edit it so the cat holds a red ball.
-3. Verify the final image against explicit claims.
-
-Outputs:
-
-```text
-neon_cat_outputs/01_pink_neon_cat.png
-neon_cat_outputs/02_pink_neon_cat_holding_red_ball.png
-neon_cat_outputs/03_verification.json
-```
-
-## Verification Direction
-
-The intended Blender critic should become a cascade:
-
-```text
-claim/spec
-  -> Blender structured scene query
-  -> geometry/math checks
-  -> depth/normal/object-mask/PBR evidence
-  -> deterministic CV metrics
-  -> local specialist model if needed
-  -> remote VLM only for unresolved semantic/style checks
-```
-
-For LLM-as-a-Verifier-style scoring, map the knobs as:
-
-- `criteria`: decomposed visual/geometry/material checks
-- `n_verifications`: repeated verifier samples for ambiguous criteria
-- `granularity`: score resolution per criterion
-- `evidence`: RGB, depth, normals, masks, PBR debug maps, and scene JSON
 
 ## Notes
 
-- Do not commit API keys.
-- Generated images may include SynthID watermarking because they come from Gemini image models.
-- The Nano Banana script creates reference images. It does not create Blender mesh geometry yet.
+- Do not commit API keys. Use `.env` in repo root.
+- Generated images may include SynthID watermarking (Gemini image models).
+- Blender scene edits run through MCP — Blender must be open with the MCP add-on connected.

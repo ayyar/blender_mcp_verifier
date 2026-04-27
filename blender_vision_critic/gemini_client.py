@@ -60,6 +60,27 @@ def get_genai_client(env_file: Path):
     return genai.Client()
 
 
+def call_gemini_text(prompt: str, model: str, env_file: Path) -> str:
+    """Text-only Gemini generation — no image input or output."""
+    client = get_genai_client(env_file)
+    response = client.models.generate_content(model=model, contents=[prompt])
+    return "".join(part.text for part in response.parts if part.text)
+
+
+def call_gemini_text_with_images(
+    *,
+    prompt: str,
+    image_paths: list[Path],
+    model: str,
+    env_file: Path,
+) -> str:
+    """Multimodal Gemini call: text prompt + one or more images → text only."""
+    client = get_genai_client(env_file)
+    contents: list = [prompt] + [load_image_for_google(p) for p in image_paths]
+    response = client.models.generate_content(model=model, contents=contents)
+    return "".join(part.text for part in response.parts if part.text)
+
+
 def save_first_response_image(response, output_path: Path) -> list[str]:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     text_notes: list[str] = []

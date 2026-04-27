@@ -16,6 +16,9 @@ api = [
   "google-genai",
   "pillow",
 ]
+ui = [
+  "rich",
+]
 
 [project.scripts]
 nano-banana-wireframe = "blender_vision_critic.cli:entrypoint"

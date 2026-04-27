@@ -12,6 +12,128 @@ from blender_vision_critic.models import Stage
 
 DEFAULT_GRANULARITY = 10
 DEFAULT_N_VERIFICATIONS = 1
+VISIBLE_GEOMETRY_TYPES = {"MESH", "CURVE", "SURFACE", "META", "FONT"}
+
+# Lazy-loaded SigLIP2 model cache — loaded once per process.
+_MODEL_CACHE: dict = {}
+_SIGLIP2_MODEL = "google/siglip2-base-patch16-224"
+
+
+def _load_siglip2():
+    if _SIGLIP2_MODEL not in _MODEL_CACHE:
+        from transformers import AutoModel, AutoProcessor
+        model = AutoModel.from_pretrained(_SIGLIP2_MODEL)
+        processor = AutoProcessor.from_pretrained(_SIGLIP2_MODEL)
+        model.eval()
+        _MODEL_CACHE[_SIGLIP2_MODEL] = (model, processor)
+    return _MODEL_CACHE[_SIGLIP2_MODEL]
+
+
+def compare_to_reference(
+    render_path: Path,
+    reference_path: Path,
+    min_similarity: float = 0.4,
+) -> dict:
+    """SigLIP2 image-image cosine similarity between a render and the reference silhouette.
+
+    Fast structural pre-filter run before every VLM call. A score below min_similarity
+    means the render is visually unrelated to the reference — retry immediately without
+    spending a Gemini call.
+
+    Score ranges (approximate):
+      < 0.4  very different shape/composition
+      0.4-0.6  rough structural resemblance
+      > 0.6  clearly similar
+
+    Returns:
+        {"similarity": float, "passed": bool, "model": str}
+        {"similarity": None, "passed": None, "error": str}  # if unavailable
+    """
+    try:
+        import torch
+        from PIL import Image as _PILImage
+        model, processor = _load_siglip2()
+
+        img_render = _PILImage.open(render_path).convert("RGB")
+        img_ref = _PILImage.open(reference_path).convert("RGB")
+
+        with torch.no_grad():
+            inputs = processor(images=[img_render, img_ref], return_tensors="pt", padding=True)
+            feats = model.get_image_features(**inputs)
+            feats = feats / feats.norm(dim=-1, keepdim=True)
+            similarity = float(feats[0] @ feats[1])
+
+        return {
+            "similarity": round(similarity, 4),
+            "passed": similarity >= min_similarity,
+            "model": _SIGLIP2_MODEL,
+        }
+    except Exception as exc:
+        return {"similarity": None, "passed": None, "error": str(exc)}
+
+
+def compare_view_set(
+    render_paths: dict[str, Path],
+    reference_paths: dict[str, Path],
+    min_similarity: float = 0.4,
+    *,
+    compare_fn=None,
+) -> dict:
+    """Compare matching named views and fail if any required view fails.
+
+    This is the structural gate for blueprint-derived checks: front, side, rear,
+    and 3/4 renders should be compared independently instead of letting one
+    favorable beauty camera hide bad silhouette or continuity problems.
+
+    Args:
+        render_paths: Map like {"front": Path(...), "side": Path(...)}.
+        reference_paths: Matching map of reference images for those views.
+        min_similarity: Per-view pass threshold.
+        compare_fn: Test seam; defaults to compare_to_reference.
+
+    Returns:
+        {
+          "passed": bool,
+          "mean_similarity": float | None,
+          "views": {"front": {"similarity": ..., "passed": ...}, ...},
+          "missing_views": ["rear"],
+        }
+    """
+    compare = compare_fn or compare_to_reference
+    required_views = sorted(reference_paths)
+    missing_views = [view for view in required_views if view not in render_paths]
+    views: dict[str, dict] = {}
+    similarities: list[float] = []
+
+    for view in required_views:
+        if view in missing_views:
+            views[view] = {"similarity": None, "passed": False, "error": "missing render"}
+            continue
+        result = compare(
+            render_path=render_paths[view],
+            reference_path=reference_paths[view],
+            min_similarity=min_similarity,
+        )
+        views[view] = result
+        if isinstance(result.get("similarity"), (int, float)):
+            similarities.append(float(result["similarity"]))
+
+    explicit_failures = [
+        view for view, result in views.items()
+        if result.get("passed") is False
+    ]
+    unavailable = [
+        view for view, result in views.items()
+        if result.get("passed") is None
+    ]
+    return {
+        "passed": not missing_views and not explicit_failures and len(unavailable) < len(required_views),
+        "mean_similarity": (sum(similarities) / len(similarities)) if similarities else None,
+        "views": views,
+        "missing_views": missing_views,
+        "failed_views": explicit_failures,
+        "unavailable_views": unavailable,
+    }
 
 
 def stage_claims(stage: Stage, subject: str, criteria_count: int = 3) -> list[str]:
@@ -23,6 +145,88 @@ def stage_claims(stage: Stage, subject: str, criteria_count: int = 3) -> list[st
         "The image avoids distracting text, background clutter, and invented subjects.",
     ]
     return criteria[:criteria_count]
+
+
+def _part_value(part, field: str, default=None):
+    if isinstance(part, dict):
+        return part.get(field, default)
+    return getattr(part, field, default)
+
+
+def check_scene_part_integrity(
+    objects: list[dict],
+    parts: list,
+    *,
+    ignore_names: set[str] | None = None,
+) -> dict:
+    """Detect visible geometry that is not part of the generated parts catalog.
+
+    This catches the common "looks right but is topologically wrong" failure:
+    rings, spokes, seams, bumps, or other detail objects get added as separate
+    meshes/curves even though the reference shows them as surface detail on one
+    part. Visual scoring can pass those renders; scene integrity must fail them.
+
+    Args:
+        objects: Scene-object summaries with at least name/type/visible fields.
+        parts: PartSpec instances or dicts from the handoff manifest.
+        ignore_names: Optional visible geometry names to ignore, e.g. floor.
+
+    Returns:
+        {
+          "passed": bool,
+          "expected_parts": [...],
+          "missing_parts": [...],
+          "extraneous_objects": [...],
+          "atomic_detail_violations": {"Pit": [...]},
+        }
+    """
+    ignored = set(ignore_names or ())
+    expected: set[str] = set()
+    allowed: set[str] = set()
+    atomic_parts: set[str] = set()
+
+    for part in parts:
+        name = _part_value(part, "name")
+        if not name:
+            continue
+        expected.add(name)
+        allowed.add(name)
+        allowed.update(_part_value(part, "allowed_detail_objects", []) or [])
+        if _part_value(part, "atomic", True):
+            atomic_parts.add(name)
+
+    visible_geometry = []
+    for obj in objects:
+        name = str(obj.get("name", ""))
+        if not name or name in ignored:
+            continue
+        if obj.get("type") not in VISIBLE_GEOMETRY_TYPES:
+            continue
+        if obj.get("visible") is False or obj.get("hide_viewport") is True:
+            continue
+        visible_geometry.append(name)
+
+    visible_set = set(visible_geometry)
+    missing_parts = sorted(expected - visible_set)
+    extraneous_objects = sorted(name for name in visible_geometry if name not in allowed)
+
+    atomic_detail_violations: dict[str, list[str]] = {}
+    for part_name in sorted(atomic_parts):
+        prefix = f"{part_name}_"
+        related = [
+            name for name in extraneous_objects
+            if name.startswith(prefix) or part_name.lower() in name.lower()
+        ]
+        if related:
+            atomic_detail_violations[part_name] = related
+
+    return {
+        "passed": not missing_parts and not extraneous_objects and not atomic_detail_violations,
+        "expected_parts": sorted(expected),
+        "missing_parts": missing_parts,
+        "extraneous_objects": extraneous_objects,
+        "atomic_detail_violations": atomic_detail_violations,
+    }
 
 
 def _clean_json_text(text: str) -> str:

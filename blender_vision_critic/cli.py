@@ -17,6 +17,7 @@ from blender_vision_critic.config import (
     RunRequest,
 )
 from blender_vision_critic.examples import (
+    effective_make_output_dir,
     run_make_workflow,
     run_neon_cat_example,
     run_prompt_generation,
@@ -24,6 +25,8 @@ from blender_vision_critic.examples import (
 from blender_vision_critic.gemini_client import load_env_file_if_needed
 from blender_vision_critic.gui import run_pipeline_gui
 from blender_vision_critic.pipeline import run_wireframe_beam_pipeline
+from blender_vision_critic.rich_progress import PipelineProgress
+from blender_vision_critic.stages import iter_stages, select_stages
 
 FLAGS = flags.FLAGS
 
@@ -46,8 +49,11 @@ flags.DEFINE_string(
 flags.DEFINE_enum(
     "mode",
     "both",
-    ["reduce", "build", "both"],
-    "Generate reduction stages, build-up stages, or both.",
+    ["reduce", "build", "both", "segmented"],
+    "Generate reduction stages, build-up stages, or both. "
+    "'segmented' prepends part-segmentation and joint-reference stages (01s, 02s) "
+    "before the standard reduction+build set; costs 2 extra Gemini calls but gives "
+    "bpy-ready part names and joint diagrams.",
 )
 flags.DEFINE_string(
     "model",
@@ -184,7 +190,21 @@ def run(request: RunRequest) -> None:
         return
 
     if request.pipeline.make:
-        run_make_workflow(request.pipeline)
+        config = request.pipeline
+        # --make only runs generate_reference + generate_plan, not the wireframe stages.
+        # Show the two pipeline steps; Blender build phases are appended after.
+        prog = PipelineProgress(f'make "{config.make}"', granularity=config.granularity)
+        prog.reset(["generate_reference", "generate_plan"])
+        log_fn, cb = prog.as_callbacks()
+        try:
+            run_make_workflow(config, log=log_fn, progress_callback=cb)
+            handoff_path = effective_make_output_dir(config) / "03_blender_handoff.json"
+            if handoff_path.exists():
+                handoff = json.loads(handoff_path.read_text(encoding="utf-8"))
+                prog.append_blender_steps(handoff.get("recommended_blender_mcp_steps", []))
+        finally:
+            if hasattr(prog, "stop"):
+                prog.stop()
         if request.leave_ui_running:
             run_pipeline_gui(request)
         return
@@ -209,7 +229,20 @@ def run(request: RunRequest) -> None:
         raise SystemExit(f"Input does not look like an image: {image_path}")
 
     load_env_file_if_needed(request.pipeline.env_file)
-    manifest = run_wireframe_beam_pipeline(request.pipeline, image_path)
+    config = request.pipeline
+    all_stages = select_stages(
+        list(iter_stages(config.subject, config.mode)),
+        stage_names=config.stages,
+        max_stages=config.max_stages,
+    )
+    prog = PipelineProgress(config.subject, granularity=config.granularity)
+    prog.reset([s.name for s in all_stages])
+    log_fn, cb = prog.as_callbacks()
+    try:
+        manifest = run_wireframe_beam_pipeline(config, image_path, log=log_fn, progress_callback=cb)
+    finally:
+        if hasattr(prog, "stop"):
+            prog.stop()
     print(json.dumps(manifest, indent=2))
     if request.leave_ui_running:
         run_pipeline_gui(request)
