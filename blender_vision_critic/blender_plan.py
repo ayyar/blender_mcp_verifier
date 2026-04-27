@@ -4,7 +4,7 @@ Each BuildPhase targets one discrete scene element and carries concrete build
 hints plus per-phase VLM criteria. The active workflow relies on rendered
 evidence: multi-view silhouette checks, localized visual claims, texture
 claims, and continuity/attachment claims. The `rubric` field remains in the
-schema for compatibility but generated online plans leave it empty.
+schema for compatibility but all plans leave it empty.
 
 The plan also carries a `parts` catalog listing each expected bpy mesh object
 and which objects it should be adjacent to, derived from the reference images.
@@ -100,7 +100,7 @@ class BuildPhase:
     build_hints: list[str]
     rubric: list[RubricItem]
     max_retries: int = 3
-    max_generations: int = 1  # variants to generate; best rubric score wins
+    max_generations: int = 1  # variants to generate; best visual gate score wins
     verify_intro: str = ""
     vlm_criteria: list[str] = field(default_factory=list)  # art-teacher viewport render checks
 
@@ -325,14 +325,9 @@ Pattern for Phase 2 build_hints:
   mod = bpy.context.object.modifiers.new('Solidify', 'SOLIDIFY')
   mod.thickness = -0.10   # negative = inward
 
-Phase 2 rubric for an open shell — confirm shell has a real opening:
-  import bmesh as _bm2
-  _o2 = bpy.data.objects.get('Body')
-  if _o2:
-      _b2 = _bm2.new(); _b2.from_mesh(_o2.data); _b2.edges.ensure_lookup_table()
-      _r2 = sum(1 for e in _b2.edges if not e.is_manifold); _b2.free(); _r2
-  else: 0
-  operator ">=" expected "20"   (boundary = open rim; adjust for your mesh density)
+Phase 2 visual criterion for an open shell — confirm shell has a real opening:
+  "Front and 3/4 views: the shell has a visible open rim and interior cavity;
+   it is not a closed sphere or solid blob."
 
 ──────────────────────────────────────────────────────────────────────────────
 QUALITY GATE ARCHITECTURE
@@ -537,9 +532,9 @@ max_generations per phase:
   max_generations=2  — modest ambiguity (secondary_masses, material_slots)
   max_generations=3  — high visual ambiguity (primary_mass, material_colors, joint_coherence)
 
-build_hints: concrete, ordered bpy Python lines. MUST use exact object names from bpy_checks.
-ALL scale assignments must be followed by bpy.ops.object.transform_apply(scale=True)
-so that obj.dimensions reflects the true size when rubric checks run.
+build_hints: concrete, ordered bpy Python lines. MUST use exact object names from
+the parts catalog and verification_steps.
+ALL scale assignments must be followed by bpy.ops.object.transform_apply(scale=True).
 
 Return ONLY valid JSON — no markdown fences, no prose. Schema:
 {{
@@ -552,19 +547,11 @@ Return ONLY valid JSON — no markdown fences, no prose. Schema:
       "name": "scene_setup",
       "description": "one-line description",
       "build_hints": ["concrete bpy line"],
-      "verify_intro": "one-sentence summary of what rubric checks",
+      "verify_intro": "one-sentence summary of what the visual gate checks",
       "max_retries": 2,
       "max_generations": 1,
       "vlm_criteria": ["plain-English visual claim grounded in reference image (omit for phase 1)"],
-      "rubric": [
-        {{
-          "claim": "human-readable claim",
-          "bpy_check": "one-line Python expression (or multi-line for joint checks)",
-          "operator": "==",
-          "expected": "0",
-          "severity": "error"
-        }}
-      ]
+      "rubric": []
     }}
   ],
   "verification_steps": [
@@ -680,14 +667,14 @@ def _append_unique(items: list[str], value: str) -> None:
 
 def _append_visual_claim_once(claims: list[VisualClaim], claim: VisualClaim) -> None:
     key = (claim.region.lower(), claim.claim.lower())
-    existing = {(c.region.lower(), c.claim.lower()) for c in claims}
-    if key not in existing:
+    if not any((c.region.lower(), c.claim.lower()) == key for c in claims):
         claims.append(claim)
 
 
 def _append_step_once(steps: list[VerificationStep], step: VerificationStep) -> None:
     if not any(existing.id == step.id for existing in steps):
         steps.append(step)
+
 
 
 def _ensure_vehicle_detail_coverage(plan: BlenderPlan) -> BlenderPlan:
@@ -1025,22 +1012,12 @@ def _parse_plan(subject: str, raw_json: str) -> BlenderPlan:
     ]
     phases = []
     for p in data["phases"]:
-        rubric = [
-            RubricItem(
-                claim=r["claim"],
-                bpy_check=r["bpy_check"],
-                operator=r["operator"],
-                expected=r["expected"],
-                severity=r.get("severity", "error"),
-            )
-            for r in p.get("rubric", [])
-        ]
         phases.append(BuildPhase(
             phase_num=p["phase_num"],
             name=p["name"],
             description=p["description"],
             build_hints=p.get("build_hints", []),
-            rubric=rubric,
+            rubric=[],
             max_retries=p.get("max_retries", 3),
             max_generations=p.get("max_generations", 1),
             verify_intro=p.get("verify_intro", ""),
@@ -1158,65 +1135,41 @@ def fallback_plan(subject: str) -> BlenderPlan:
                 ],
                 verify_intro="Scene is empty of meshes and lights",
                 max_retries=2,
-                rubric=[
-                    RubricItem(
-                        claim="No mesh objects remain in scene",
-                        bpy_check="len([o for o in bpy.context.scene.objects if o.type=='MESH'])",
-                        operator="==", expected="0", severity="error",
-                    ),
-                    RubricItem(
-                        claim="No light objects remain in scene",
-                        bpy_check="len([o for o in bpy.context.scene.objects if o.type=='LIGHT'])",
-                        operator="==", expected="0", severity="warning",
-                    ),
-                ],
+                rubric=[],
             ),
             BuildPhase(
                 phase_num=2,
                 name="primary_mass",
-                description="Add main body primitive — largest silhouette-defining shape",
+                description="Add the dominant silhouette-defining mesh from the reference views",
                 build_hints=[
-                    "Add a UV sphere or cube as 'Body'; position at world origin",
-                    "Scale to match subject's rough proportions",
+                    "Create 'Body' as the dominant silhouette-defining mesh, using the reference views to choose its long axis and proportions",
+                    "Do not assume the largest circular or decorative detail is the body; preserve the full subject silhouette from side, front, rear, and 3/4 views",
                     "bpy.ops.object.transform_apply(scale=True)",
                 ],
-                verify_intro="Primary mass exists with reasonable minimum dimensions",
+                verify_intro="Primary mass matches the dominant reference silhouette",
                 max_retries=3,
-                rubric=[
-                    RubricItem(
-                        claim="Object 'Body' exists in scene",
-                        bpy_check="bpy.data.objects.get('Body') is not None",
-                        operator="==", expected="True", severity="error",
-                    ),
-                    RubricItem(
-                        claim="Body spans at least 0.3 m in every axis",
-                        bpy_check="min(bpy.data.objects['Body'].dimensions) if bpy.data.objects.get('Body') else 0.0",
-                        operator=">=", expected="0.3", severity="warning",
-                    ),
+                vlm_criteria=[
+                    "Side, front, rear, and 3/4 views: Body follows the dominant silhouette and proportions from the reference rather than a generic sphere, cube, or decorative sub-part.",
+                    "Body is oriented along the subject's observed main axis; long, flat, or radial subjects are not forced into a vertical stacked layout.",
                 ],
+                rubric=[],
             ),
             BuildPhase(
                 phase_num=3,
                 name="secondary_masses",
-                description="Add secondary elements — backrest, appendages, or sub-volumes",
+                description="Add secondary parts at their observed positions around the primary mesh",
                 build_hints=[
-                    "Name the secondary object 'Secondary'",
-                    "Position it relative to Body so their centres differ by > 0.3 m in Z",
+                    "Create secondary parts using the exact part names from the parts catalog when present; otherwise use 'Secondary' only as a temporary placeholder",
+                    "Place secondary parts according to the reference views and adjacency, not by a fixed Z-above-Body rule",
+                    "Connected parts must visibly touch the primary mesh or their catalog neighbors with no floating gaps",
                 ],
-                verify_intro="Secondary mass is above the primary mass in Z",
+                verify_intro="Secondary masses follow reference-grounded placement and adjacency",
                 max_retries=3,
-                rubric=[
-                    RubricItem(
-                        claim="Object 'Secondary' exists",
-                        bpy_check="bpy.data.objects.get('Secondary') is not None",
-                        operator="==", expected="True", severity="error",
-                    ),
-                    RubricItem(
-                        claim="Secondary is above Body in Z by at least 0.3 m",
-                        bpy_check="(bpy.data.objects['Secondary'].location.z - bpy.data.objects['Body'].location.z) if (bpy.data.objects.get('Secondary') and bpy.data.objects.get('Body')) else -99.0",
-                        operator=">", expected="0.3", severity="error",
-                    ),
+                vlm_criteria=[
+                    "Front, side, and 3/4 views: each secondary part sits where it appears in the reference and does not drift into a generic top/bottom hierarchy.",
+                    "All connected parts visibly touch their neighbors with no floating pieces, impossible intersections, or broken joints.",
                 ],
+                rubric=[],
             ),
             BuildPhase(
                 phase_num=4,
@@ -1228,18 +1181,11 @@ def fallback_plan(subject: str) -> BlenderPlan:
                 ],
                 verify_intro="All meshes use smooth shading and have sufficient vertex density",
                 max_retries=2,
-                rubric=[
-                    RubricItem(
-                        claim="Body mesh has >= 100 vertices",
-                        bpy_check="len(bpy.data.objects['Body'].data.vertices) if bpy.data.objects.get('Body') else 0",
-                        operator=">=", expected="100", severity="warning",
-                    ),
-                    RubricItem(
-                        claim="Body mesh uses smooth shading on all polygons",
-                        bpy_check="all(p.use_smooth for p in bpy.data.objects['Body'].data.polygons) if bpy.data.objects.get('Body') else False",
-                        operator="==", expected="True", severity="warning",
-                    ),
+                vlm_criteria=[
+                    "The model reads as coherent shaped meshes aligned to the reference views, not a collection of unrelated primitive placeholders.",
+                    "Surface breaks, bevels, openings, and tips or edges are integrated into the intended catalog parts.",
                 ],
+                rubric=[],
             ),
             BuildPhase(
                 phase_num=5,
@@ -1251,13 +1197,7 @@ def fallback_plan(subject: str) -> BlenderPlan:
                 ],
                 verify_intro="Every mesh has a non-None material in slot 0",
                 max_retries=3,
-                rubric=[
-                    RubricItem(
-                        claim="Every mesh object has at least one material slot with a material",
-                        bpy_check="all(len(o.material_slots) > 0 and o.material_slots[0].material is not None for o in bpy.context.scene.objects if o.type == 'MESH')",
-                        operator="==", expected="True", severity="error",
-                    ),
-                ],
+                rubric=[],
             ),
             BuildPhase(
                 phase_num=6,
@@ -1270,18 +1210,7 @@ def fallback_plan(subject: str) -> BlenderPlan:
                 ],
                 verify_intro="Primary material base color is non-black and uses nodes",
                 max_retries=3,
-                rubric=[
-                    RubricItem(
-                        claim="Body material uses node tree (not solid flat color)",
-                        bpy_check="(bpy.data.objects['Body'].material_slots[0].material.use_nodes) if (bpy.data.objects.get('Body') and len(bpy.data.objects['Body'].material_slots) > 0 and bpy.data.objects['Body'].material_slots[0].material) else False",
-                        operator="==", expected="True", severity="error",
-                    ),
-                    RubricItem(
-                        claim="Body material base color has at least one channel > 0.1 (not pitch black)",
-                        bpy_check="max(bpy.data.objects['Body'].material_slots[0].material.node_tree.nodes['Principled BSDF'].inputs['Base Color'].default_value[:3]) if (bpy.data.objects.get('Body') and len(bpy.data.objects['Body'].material_slots) > 0 and bpy.data.objects['Body'].material_slots[0].material and bpy.data.objects['Body'].material_slots[0].material.use_nodes) else 0.0",
-                        operator=">", expected="0.1", severity="error",
-                    ),
-                ],
+                rubric=[],
             ),
             BuildPhase(
                 phase_num=7,
@@ -1295,33 +1224,7 @@ def fallback_plan(subject: str) -> BlenderPlan:
                 ],
                 verify_intro="At least 2 lights exist; camera is set with a normal focal length",
                 max_retries=3,
-                rubric=[
-                    RubricItem(
-                        claim="At least 2 light objects in scene",
-                        bpy_check="len([o for o in bpy.context.scene.objects if o.type == 'LIGHT'])",
-                        operator=">=", expected="2", severity="error",
-                    ),
-                    RubricItem(
-                        claim="Strongest light has energy > 1.0",
-                        bpy_check="max((o.data.energy for o in bpy.context.scene.objects if o.type == 'LIGHT'), default=0.0)",
-                        operator=">", expected="1.0", severity="error",
-                    ),
-                    RubricItem(
-                        claim="Scene camera is set",
-                        bpy_check="bpy.context.scene.camera is not None",
-                        operator="==", expected="True", severity="error",
-                    ),
-                    RubricItem(
-                        claim="Camera focal length is in 28-100mm range (natural perspective)",
-                        bpy_check="bpy.context.scene.camera.data.lens if bpy.context.scene.camera else 0.0",
-                        operator=">=", expected="28.0", severity="warning",
-                    ),
-                    RubricItem(
-                        claim="Camera is elevated (Z > 1.0 m) for a 3/4 view",
-                        bpy_check="bpy.context.scene.camera.location.z if bpy.context.scene.camera else 0.0",
-                        operator=">", expected="1.0", severity="warning",
-                    ),
-                ],
+                rubric=[],
             ),
         ],
         verification_steps=[

@@ -137,6 +137,42 @@ class BlenderPlanPromptTest(absltest.TestCase):
             ["front", "3/4"],
         )
 
+    def test_parse_plan_ignores_rubric_json_input(self):
+        plan = blender_plan._parse_plan(
+            "generic subject",
+            """
+            {
+              "parts": [],
+              "phases": [
+                {
+                  "phase_num": 2,
+                  "name": "primary_mass",
+                  "description": "bad proxy checks",
+                  "build_hints": [],
+                  "verify_intro": "",
+                  "max_retries": 1,
+                  "max_generations": 1,
+                  "vlm_criteria": [],
+                  "rubric": [
+                    {
+                      "claim": "Object exists",
+                      "bpy_check": "bpy.data.objects.get('Body') is not None",
+                      "operator": "==",
+                      "expected": "True",
+                      "severity": "error"
+                    }
+                  ]
+                }
+              ],
+              "verification_steps": [],
+              "visual_claims": []
+            }
+            """,
+        )
+
+        self.assertEqual(plan.phases[0].rubric, [])
+        self.assertEqual(plan.to_dict()["phases"][0]["rubric"], [])
+
     def test_vehicle_plan_adds_missing_detail_coverage(self):
         plan = blender_plan._parse_plan(
             "avocado car with 6 wheels",
@@ -208,6 +244,15 @@ class BlenderPlanPromptTest(absltest.TestCase):
         self.assertTrue(any(step.id == "blade_weapon_continuity" for step in plan.verification_steps))
         self.assertTrue(any("guard and blade junction" in claim.region for claim in plan.visual_claims))
         self.assertTrue(any("wrap detail conforms" in claim.claim for claim in plan.visual_claims))
+
+    def test_fallback_plan_has_no_bpy_rubrics_or_vertical_secondary_rule(self):
+        plan = blender_plan.fallback_plan("ninja gaiden katana")
+        payload = plan.to_dict()
+
+        self.assertTrue(all(phase["rubric"] == [] for phase in payload["phases"]))
+        self.assertNotIn("bpy_check", str(payload))
+        self.assertNotIn("Secondary is above Body", str(payload))
+        self.assertNotIn("Z by at least", str(payload))
 
     def test_parse_plan_rejects_non_object_json_root(self):
         with self.assertRaisesRegex(TypeError, "plan root must be a JSON object"):
