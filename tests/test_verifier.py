@@ -8,6 +8,7 @@ from blender_vision_critic.verifier import (
     aggregate_verification_runs,
     check_scene_part_integrity,
     compare_view_set,
+    split_blueprint_sheet,
     verification_score,
 )
 
@@ -26,6 +27,41 @@ class VerifierTest(absltest.TestCase):
         self.assertFalse(result["passed"])
         self.assertEqual(result["missing_views"], ["side"])
         self.assertIn("side", result["failed_views"])
+
+    def test_split_blueprint_sheet_writes_four_named_views(self):
+        try:
+            from PIL import Image
+        except Exception:
+            self.skipTest("Pillow not installed")
+
+        colors = {
+            "side": (255, 0, 0),
+            "3/4": (0, 255, 0),
+            "front": (0, 0, 255),
+            "rear": (255, 255, 0),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            sheet = Image.new("RGB", (40, 40))
+            sheet.paste(colors["side"], (0, 0, 20, 20))
+            sheet.paste(colors["3/4"], (20, 0, 40, 20))
+            sheet.paste(colors["front"], (0, 20, 20, 40))
+            sheet.paste(colors["rear"], (20, 20, 40, 40))
+            blueprint_path = tmp_path / "04_blueprint_views.png"
+            sheet.save(blueprint_path)
+
+            paths = split_blueprint_sheet(blueprint_path, trim_fraction=0)
+
+            self.assertEqual(
+                set(paths),
+                {"front", "side", "rear", "3/4"},
+            )
+            self.assertEqual(paths["3/4"].name, "blueprint_three_quarter.png")
+            for view, path in paths.items():
+                self.assertTrue(path.exists())
+                image = Image.open(path)
+                self.assertEqual(image.size, (20, 20))
+                self.assertEqual(image.getpixel((10, 10)), colors[view])
 
     def test_compare_view_set_fails_any_bad_view(self):
         def fake_compare(*, render_path, reference_path, min_similarity):

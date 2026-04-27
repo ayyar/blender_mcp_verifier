@@ -23,7 +23,7 @@ python3 -m blender_vision_critic.cli --make "$ARGUMENTS" --mode segmented
 This runs three image-generation stages before writing the build plan:
 1. **`01_initial_reference.png`** — concept art reference (text → image)
 2. **`01_silhouette_blocks.png`** — primitive mass block-out derived from the reference (image → image edit)
-3. **`04_blueprint_views.png`** — multi-angle blueprint: front, side, rear, 3/4 view (image → image edit)
+3. **`04_blueprint_views.png`** — multi-angle blueprint in fixed 2x2 order: side, 3/4, front, rear (image → image edit)
 
 The build plan (`generate_plan`) receives all three images as multimodal context, so
 proportions, part counts, and rubric thresholds are grounded in actual silhouettes
@@ -39,7 +39,7 @@ It generates `03_blender_handoff.json` (schema_version 2) with:
 
 Read `<subject_slug>_outputs/03_blender_handoff.json`.
 
-## Step 2.5 — Validate the handoff before building
+## Step 2.5 — Validate the handoff and split blueprint views before building
 
 Before touching Blender, confirm the plan is complete. Run this in Bash:
 
@@ -71,7 +71,16 @@ if errs:
     for e in errs: print(" -", e)
     sys.exit("Re-run the CLI to regenerate the plan.")
 
+from blender_vision_critic.verifier import split_blueprint_sheet
+blueprint_path = path.parent / "04_blueprint_views.png"
+if not blueprint_path.exists():
+    sys.exit(f"ERROR: {blueprint_path} not found — re-run the CLI to regenerate references.")
+
+blueprint_views = split_blueprint_sheet(blueprint_path)
 print(f"OK: {len(h['phases'])} phases, {len(h['verification_steps'])} dynamic steps, {len(h['visual_claims'])} visual claims, {len(h['parts'])} parts")
+print("Blueprint views:")
+for view, view_path in blueprint_views.items():
+    print(f" - {view}: {view_path}")
 EOF
 ```
 
@@ -173,6 +182,16 @@ Render every view needed by the phase criteria, not just the beauty camera. At
 minimum, use front and 3/4 during construction; for supports, openings, and rear
 silhouette, add side and rear views. One good view cannot compensate for a bad
 side/rear silhouette.
+
+The split blueprint files from Step 2.5 are the reference contract. Do not
+compare a single Blender render against the full `04_blueprint_views.png` sheet;
+that hides bad alignment because the sheet contains four different silhouettes.
+For every `multi_view_silhouette` step, create matching Blender cameras/renders
+for the required `views` list and compare each view independently.
+Use the blueprint wireframe as mesh-alignment guidance: by joint refinement, the
+model should be shaped with mesh edits, bevels, loops, material slots, and
+texture/displacement. A final model that reads as stacked primitive CSG blocks
+or loose decorative trim fails even if the single beauty render is recognizable.
 
 ```python
 from blender_vision_critic.verifier import compare_view_set

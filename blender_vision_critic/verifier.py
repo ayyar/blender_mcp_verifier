@@ -13,6 +13,15 @@ from blender_vision_critic.models import Stage
 DEFAULT_GRANULARITY = 10
 DEFAULT_N_VERIFICATIONS = 1
 VISIBLE_GEOMETRY_TYPES = {"MESH", "CURVE", "SURFACE", "META", "FONT"}
+# The blueprint reduction stage asks for this exact 2x2 layout:
+# top-left side, top-right 3/4, bottom-left front, bottom-right rear.
+BLUEPRINT_VIEW_ORDER = ("side", "3/4", "front", "rear")
+BLUEPRINT_VIEW_FILENAMES = {
+    "front": "blueprint_front.png",
+    "side": "blueprint_side.png",
+    "rear": "blueprint_rear.png",
+    "3/4": "blueprint_three_quarter.png",
+}
 
 # Lazy-loaded SigLIP2 model cache — loaded once per process.
 _MODEL_CACHE: dict = {}
@@ -70,6 +79,70 @@ def compare_to_reference(
         }
     except Exception as exc:
         return {"similarity": None, "passed": None, "error": str(exc)}
+
+
+def split_blueprint_sheet(
+    blueprint_path: Path,
+    output_dir: Path | None = None,
+    *,
+    view_order: tuple[str, str, str, str] = BLUEPRINT_VIEW_ORDER,
+    trim_fraction: float = 0.015,
+) -> dict[str, Path]:
+    """Split a 2x2 blueprint sheet into named per-view reference images.
+
+    The reduction stage asks the image model for a clean tiled sheet in row-major
+    order: side, 3/4, front, then rear. This helper turns that sheet into the
+    files consumed by compare_view_set so each Blender camera view is scored
+    independently instead of comparing one render to the whole sheet.
+
+    Args:
+        blueprint_path: Path to 04_blueprint_views.png.
+        output_dir: Directory for split files. Defaults to blueprint_path.parent.
+        view_order: Row-major names for the four quadrants.
+        trim_fraction: Fraction of each quadrant edge to trim to remove divider
+            lines and grid gutters. Set to 0 to keep exact quadrants.
+
+    Returns:
+        {"front": Path(...), "side": Path(...), "rear": Path(...), "3/4": Path(...)}
+    """
+    if len(view_order) != 4:
+        raise ValueError("view_order must contain exactly four view names")
+
+    output_dir = output_dir or blueprint_path.parent
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        from PIL import Image as _PILImage
+    except Exception as exc:
+        raise RuntimeError("Pillow is required to split blueprint sheets") from exc
+
+    image = _PILImage.open(blueprint_path).convert("RGB")
+    width, height = image.size
+    half_width = width // 2
+    half_height = height // 2
+    trim_x = max(0, int(half_width * trim_fraction))
+    trim_y = max(0, int(half_height * trim_fraction))
+
+    boxes = [
+        (0, 0, half_width, half_height),
+        (half_width, 0, width, half_height),
+        (0, half_height, half_width, height),
+        (half_width, half_height, width, height),
+    ]
+    paths: dict[str, Path] = {}
+    for view, (left, top, right, bottom) in zip(view_order, boxes):
+        crop = image.crop((
+            left + trim_x,
+            top + trim_y,
+            right - trim_x,
+            bottom - trim_y,
+        ))
+        filename = BLUEPRINT_VIEW_FILENAMES.get(view, f"blueprint_{view.replace('/', '_')}.png")
+        path = output_dir / filename
+        crop.save(path)
+        paths[view] = path
+
+    return paths
 
 
 def compare_view_set(
@@ -131,7 +204,7 @@ def compare_view_set(
         "mean_similarity": (sum(similarities) / len(similarities)) if similarities else None,
         "views": views,
         "missing_views": missing_views,
-        "failed_views": explicit_failures,
+        "failed_views": sorted(set(explicit_failures + missing_views)),
         "unavailable_views": unavailable,
     }
 

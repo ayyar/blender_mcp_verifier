@@ -33,6 +33,14 @@ class BlenderPlanPromptTest(absltest.TestCase):
         self.assertIn("no separate ring or spoke objects", prompt)
         self.assertIn("part_atomicity", prompt)
 
+    def test_prompt_requires_vehicle_detail_parts(self):
+        prompt = blender_plan._PLAN_PROMPT
+
+        self.assertIn("Small semantic details are not optional", prompt)
+        self.assertIn("driver/passenger seats and headrests", prompt)
+        self.assertIn("steering wheel and steering column", prompt)
+        self.assertIn("headlights, tail lights", prompt)
+
     def test_parse_plan_preserves_texture_hints(self):
         plan = blender_plan._parse_plan(
             "fuzzy chair",
@@ -128,6 +136,65 @@ class BlenderPlanPromptTest(absltest.TestCase):
             plan.to_dict()["verification_steps"][0]["views"],
             ["front", "3/4"],
         )
+
+    def test_vehicle_plan_adds_missing_detail_coverage(self):
+        plan = blender_plan._parse_plan(
+            "avocado car with 6 wheels",
+            """
+            {
+              "parts": [
+                {
+                  "name": "Body",
+                  "connects_to": [],
+                  "color_hint": "#448844",
+                  "texture_hint": "pebbled skin"
+                }
+              ],
+              "phases": [
+                {
+                  "phase_num": 3,
+                  "name": "secondary_masses",
+                  "description": "add details",
+                  "build_hints": [],
+                  "verify_intro": "",
+                  "max_retries": 1,
+                  "max_generations": 1,
+                  "vlm_criteria": [],
+                  "rubric": []
+                }
+              ],
+              "verification_steps": [],
+              "visual_claims": []
+            }
+            """,
+        )
+
+        part_names = {part.name for part in plan.parts}
+        self.assertIn("DriverSeat", part_names)
+        self.assertIn("PassengerSeat", part_names)
+        self.assertIn("SteeringWheel", part_names)
+        self.assertIn("Windshield", part_names)
+        self.assertIn("Headlight_L", part_names)
+        self.assertIn("TailLight_L", part_names)
+        self.assertIn("Wheel_FM", part_names)
+        self.assertIn("Wheel_BM", part_names)
+        self.assertEqual(
+            sum(1 for name in part_names if name.startswith("Wheel_")),
+            6,
+        )
+        self.assertTrue(any(step.id == "vehicle_detail_visibility" for step in plan.verification_steps))
+        self.assertTrue(any("seats/headrests" in claim.claim for claim in plan.visual_claims))
+        self.assertTrue(any("cockpit details" in criterion for criterion in plan.phases[0].vlm_criteria))
+
+    def test_fallback_vehicle_plan_has_detail_contract(self):
+        plan = blender_plan.fallback_plan("an avocado car with six wheels")
+
+        part_names = {part.name for part in plan.parts}
+        self.assertIn("DriverSeat", part_names)
+        self.assertIn("SteeringWheel", part_names)
+        self.assertIn("Wheel_FR", part_names)
+        self.assertIn("Wheel_BR", part_names)
+        self.assertTrue(any(step.id == "vehicle_detail_visibility" for step in plan.verification_steps))
 
 
 if __name__ == "__main__":

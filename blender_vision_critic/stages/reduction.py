@@ -43,8 +43,15 @@ polygons, still clean and game-asset-like.""",
             f"""{constraints}
 
 Create a Blender modeling blueprint sheet for the {subject} showing four
-angles: front, side, rear, and 3/4 view. Use low-poly clay shading, crisp
-black wireframe edges, and a faint grid.
+angles in this exact 2x2 layout:
+  top-left: side view
+  top-right: 3/4 view
+  bottom-left: front view
+  bottom-right: rear view
+Use low-poly clay shading, crisp black wireframe edges, and a faint grid.
+The wireframe should reveal topology loops, bevel zones, panel seams, support
+attachment points, wheel/leg placement, openings, and surface-detail zones that
+a Blender agent can use as mesh-alignment hints.
 NO TEXT. NO LABELS. NO ANNOTATIONS. Pure geometry and construction lines only.
 The four views should tile cleanly in one image with thin divider lines.""",
         ),

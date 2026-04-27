@@ -195,10 +195,17 @@ Design a 8-phase progressive build plan for the Blender scene: "{subject}"
 ⚠  BEFORE YOU WRITE A SINGLE LINE OF JSON — STUDY THE REFERENCE IMAGES  ⚠
 ══════════════════════════════════════════════════════════════════════════════
 
-Reference silhouette and blueprint images are attached. They are the ONLY
-source of truth for shape, proportions, topology, surface texture, and visible
-part continuity. The subject name is a label, not a description. Before writing
-build_hints or visual criteria, answer:
+Reference images are attached and each has a different job:
+  • initial concept image: source of truth for palette, material, tactile
+    texture, fine details, and semantic parts
+  • silhouette block-out: source of truth for dominant massing and rough
+    proportions only; clay grey is NOT a material cue
+  • multi-view blueprint/wireframe: source of truth for mesh topology,
+    view-specific silhouette, panel/loop placement, part alignment, and joints;
+    clay grey is NOT a material cue
+
+The subject name is a label, not a description. Before writing build_hints or
+visual criteria, answer:
 
   1. MULTI-VIEW SILHOUETTE — Describe the dominant shape in FRONT, SIDE,
      REAR, and 3/4 views. Measure approximate proportions from the blueprint:
@@ -216,6 +223,11 @@ build_hints or visual criteria, answer:
 Then write a plan whose build_hints and visual criteria match those observations.
 DO NOT apply name-based stereotypes (e.g. "avocado = tall narrow teardrop").
 DO NOT invent scale ratios — read them from the silhouette.
+DO NOT infer final material colors or texture absence from grey clay
+silhouette/blueprint references. For example, if the initial concept has green
+pebbled avocado skin, brown pit material, pale flesh, rubber tires, upholstery,
+wood grain, glass, or glowing lights, those details must appear in material
+criteria and final visual claims even when the blueprint is grey.
 
 ──────────────────────────────────────────────────────────────────────────────
 STEP 0 — PARTS CATALOG
@@ -224,6 +236,20 @@ List every discrete mesh object the scene needs. Each part gets a unique bpy
 object name (Python-safe, no spaces). State adjacency, observed color, and
 observed surface texture. Include a short "note" describing WHERE the part
 lives in the reference image and which parts it visibly touches.
+
+Small semantic details are not optional. If the reference shows recognizable
+functional parts, list them as explicit parts and give each one a localized
+visibility claim. For vehicle-like subjects this includes, when visible:
+  • every wheel/tire/hub position shown or implied by symmetry
+  • driver/passenger seats and headrests
+  • steering wheel and steering column
+  • windshield/window glass and frame
+  • headlights, tail lights, marker lights, bumper, mirrors, exhaust
+  • wheel arches/fenders, door/side panels, and cockpit rim
+
+These parts are acceptance-critical even when small. A car-like object with a
+good silhouette but missing seats, steering wheel, or lights is a failed build.
+Do not hide detail failures behind a broad "secondary masses" claim.
 
 Part atomicity is mandatory:
   • A catalog part is the intended bpy object boundary.
@@ -238,6 +264,20 @@ Part atomicity is mandatory:
      no separate ring or spoke objects".
   • Use `allowed_detail_objects` only when the detail really is a separate
     physical component, such as buttons sewn onto a cushion or bolts on a plate.
+
+Mesh-first construction is mandatory:
+  • The blueprint wireframe is a mesh-alignment target, not permission to stack
+    unrelated cubes, cylinders, and torus helper objects.
+  • Use edit-mode mesh operations, bmesh, loop cuts, bevels, extrusions,
+    proportional editing, shrinkwrap/lattice/deform modifiers, subdivision,
+    displacement, material slots, and normal/bump maps to shape each catalog
+    part toward the four blueprint views.
+  • Simple primitive block-outs are acceptable only as temporary phase-2/3
+    scaffolding. By joint_coherence and geometry_quality, the visible model
+    must read as coherent shaped meshes with embedded surface detail.
+  • A final object that looks like a CSG kit of disconnected primitive blocks,
+    floating trim, separate decorative spokes/rings, rectangular seats, or
+    slab-like body panels fails even if the beauty render is recognizable.
 
 Example (generic chair, no prescribed dimensions):
   parts: [
@@ -324,6 +364,14 @@ check tactile surface qualities, not just base colors. If the reference looks
 plush or furry, require visible nap/fuzz/fabric softness via bevels, hair/curve
 fibers, shader roughness, procedural noise/bump, or modeled wrinkles. If it is
 wood, require grain/striping; if avocado skin, require pebbled texture.
+
+Fine-detail retention is mandatory. Small but semantically important details in
+the initial concept and blueprint must become explicit parts or explicit
+surface-detail claims: tire tread/hubs, wheel count and wheel spacing,
+headrests/seats, steering wheel, windshield thickness, headlights/tail lights,
+pit ridges, upholstery seams, wood braces, muzzle openings, vents, scope lenses,
+and glowing/transparent elements. Broad claims like "secondary details are
+present" are not sufficient.
 
 ──────────────────────────────────────────────────────────────────────────────
 DYNAMIC VERIFICATION STEP GRAPH
@@ -441,6 +489,9 @@ Rules:
   • For atomic parts, explicitly reject separate helper geometry for markings:
     "Pit remains one mesh object; rings/radials are embedded surface detail,
      not separate torus or cylinder objects."
+  • Reject primitive-kit geometry when the blueprint shows smooth shaped mesh:
+    "the body/wheels/seats are shaped meshes aligned to the wireframe, not
+     blocky cubes/cylinders assembled in a CSG-like manner."
 
 GOOD examples (grounded in reference image observation):
   Phase 2: "The body is a rounded open-front shell, roughly as wide as it is tall,
@@ -474,6 +525,9 @@ Required final-claim coverage:
   • at least one localized visibility claim for each visually important part
   • for any atomic decorated part, at least one claim that says the decoration
     reads as surface detail on that part, not separate floating trim
+  • for vehicle-like subjects, blocking localized claims for the cockpit
+    details (seats/headrests, steering wheel), front/rear lights, windshield,
+    and the exact wheel count/placement visible in side view
 
 One claim per distinct part. Severity "error" = must fix; "warning" = log only.
 
@@ -569,6 +623,200 @@ def _repair_json(text: str) -> str:
     return ''.join(result)
 
 
+_VEHICLE_TERMS = re.compile(r"\b(car|vehicle|buggy|truck|rover|jeep|cart|van)\b", re.I)
+
+
+def _wheel_count_from_subject(subject: str) -> Optional[int]:
+    match = re.search(r"\b(\d+)\s*[- ]?wheels?\b", subject, re.I)
+    if match:
+        return int(match.group(1))
+    words = {
+        "four": 4,
+        "six": 6,
+        "eight": 8,
+    }
+    for word, count in words.items():
+        if re.search(rf"\b{word}\s+[- ]?wheels?\b", subject, re.I):
+            return count
+    return None
+
+
+def _part_name_matches(part: PartSpec, terms: tuple[str, ...]) -> bool:
+    haystack = " ".join([
+        part.name,
+        part.texture_hint,
+        part.detail_policy,
+        part.color_hint,
+    ]).lower()
+    return any(term in haystack for term in terms)
+
+
+def _has_matching_part(parts: list[PartSpec], terms: tuple[str, ...]) -> bool:
+    return any(_part_name_matches(part, terms) for part in parts)
+
+
+def _append_unique(items: list[str], value: str) -> None:
+    if value not in items:
+        items.append(value)
+
+
+def _append_visual_claim_once(claims: list[VisualClaim], claim: VisualClaim) -> None:
+    key = (claim.region.lower(), claim.claim.lower())
+    existing = {(c.region.lower(), c.claim.lower()) for c in claims}
+    if key not in existing:
+        claims.append(claim)
+
+
+def _append_step_once(steps: list[VerificationStep], step: VerificationStep) -> None:
+    if not any(existing.id == step.id for existing in steps):
+        steps.append(step)
+
+
+def _ensure_vehicle_detail_coverage(plan: BlenderPlan) -> BlenderPlan:
+    """Add deterministic detail checks for vehicle-like subjects.
+
+    Gemini plans can over-focus on the dominant silhouette. Vehicles are a
+    useful failure mode: a body with wheels may pass broad visual checks while
+    missing cockpit controls, seats, and lights. This backstop keeps those
+    details in the acceptance contract without replacing reference-grounded
+    planning when the model already listed them.
+    """
+    if not _VEHICLE_TERMS.search(plan.subject):
+        return plan
+
+    parts = plan.parts
+    body_name = "Body"
+    if parts:
+        body_name = parts[0].name
+        for part in parts:
+            if _part_name_matches(part, ("body", "hull", "shell", "chassis")):
+                body_name = part.name
+                break
+
+    def add_part_if_missing(name: str, terms: tuple[str, ...], connects_to: list[str], color: str, texture: str, detail: str = "") -> None:
+        if not _has_matching_part(parts, terms):
+            parts.append(PartSpec(
+                name=name,
+                connects_to=connects_to,
+                color_hint=color,
+                texture_hint=texture,
+                atomic=True,
+                detail_policy=detail or "shape and markings are modeled on this mesh/material; no loose placeholder object",
+            ))
+
+    add_part_if_missing("DriverSeat", ("driverseat", "driver_seat", "seat"), [body_name], "#6F8F32", "matte padded seat")
+    if not any("passenger" in p.name.lower() for p in parts):
+        parts.append(PartSpec(
+            name="PassengerSeat",
+            connects_to=[body_name],
+            color_hint="#6F8F32",
+            texture_hint="matte padded seat",
+            atomic=True,
+            detail_policy="seat cushion, back, and headrest should read as an intentional seat assembly",
+        ))
+    add_part_if_missing("SteeringWheel", ("steering", "wheel_control"), [body_name], "#1A1A1A", "dark hard plastic or metal ring")
+    add_part_if_missing("Windshield", ("windshield", "windscreen", "window", "glass"), [body_name], "#9AD7C7", "transparent glass")
+    add_part_if_missing("Headlight_L", ("headlight", "headlamp"), [body_name], "#F3FFE8", "bright front light")
+    if not any(part.name.lower() == "headlight_r" for part in parts):
+        parts.append(PartSpec("Headlight_R", [body_name], "#F3FFE8", "bright front light"))
+    add_part_if_missing("TailLight_L", ("taillight", "tail_light", "rear_light"), [body_name], "#FF2222", "red rear light")
+    if not any(part.name.lower() == "taillight_r" for part in parts):
+        parts.append(PartSpec("TailLight_R", [body_name], "#FF2222", "red rear light"))
+
+    wheel_count = _wheel_count_from_subject(plan.subject)
+    if wheel_count == 6:
+        wheel_names = ["Wheel_FL", "Wheel_FM", "Wheel_FR", "Wheel_BL", "Wheel_BM", "Wheel_BR"]
+    elif wheel_count == 4:
+        wheel_names = ["Wheel_FL", "Wheel_FR", "Wheel_BL", "Wheel_BR"]
+    else:
+        wheel_names = []
+    existing_wheel_count = sum(1 for part in parts if "wheel" in part.name.lower() and "steering" not in part.name.lower())
+    if wheel_names and existing_wheel_count < len(wheel_names):
+        existing_names = {part.name for part in parts}
+        for name in wheel_names:
+            if name not in existing_names:
+                parts.append(PartSpec(
+                    name=name,
+                    connects_to=[body_name],
+                    color_hint="#1A1A1A",
+                    texture_hint="ribbed rubber tire with visible hub",
+                    atomic=True,
+                    detail_policy="tire tread and hub rings are mesh/material detail on the wheel, not loose floating trim",
+                ))
+
+    detail_parts = [
+        part.name for part in parts
+        if _part_name_matches(part, (
+            "seat", "headrest", "steering", "windshield", "windscreen",
+            "headlight", "headlamp", "taillight", "tail_light", "rear_light",
+            "mirror", "bumper", "exhaust", "wheel",
+        ))
+    ]
+
+    for phase in plan.phases:
+        if phase.name == "secondary_masses":
+            _append_unique(
+                phase.vlm_criteria,
+                "3/4 view: cockpit details are present as intentional geometry, including seats/headrests, a steering wheel, and windshield glass; they are not omitted or reduced to vague blobs.",
+            )
+        elif phase.name == "joint_coherence":
+            _append_unique(
+                phase.vlm_criteria,
+                "Side and 3/4 views: wheels, seats, steering wheel, windshield, lights, mirrors, and bumper attach to the body with no floating gaps or impossible intersections.",
+            )
+        elif phase.name in ("material_colors", "material_slots"):
+            _append_unique(
+                phase.vlm_criteria,
+                "Vehicle detail materials are separated: dark tires, visible hubs, transparent windshield, bright front lights, red rear lights, and distinct seat material.",
+            )
+
+    if detail_parts:
+        _append_step_once(plan.verification_steps, VerificationStep(
+            id="vehicle_detail_visibility",
+            name="Vehicle detail visibility",
+            kind="visibility",
+            target_parts=detail_parts,
+            views=["front", "side", "rear", "3/4"],
+            depends_on=[],
+            evidence=["render", "vlm", "bpy_scene", "object_mask"],
+            claims=[
+                "Seats/headrests are visible in the cockpit and read as seats, not generic blocks.",
+                "The steering wheel is visible near the windshield/driver area and reads as a wheel or ring control.",
+                "Front headlights and rear tail lights are visible in the appropriate views with distinct materials or colors.",
+                "The windshield is transparent or glass-like and attached to the front cockpit edge.",
+                "The side view shows the requested wheel count and placement, with tires attached under the body.",
+            ],
+            max_retries=3,
+        ))
+
+    _append_visual_claim_once(plan.visual_claims, VisualClaim(
+        region="cockpit area",
+        claim="seats/headrests and steering wheel are visible and identifiable",
+        visual_indicator="distinct seat backs/headrests behind the pit or dashboard, plus a small ring/control in front of the driver area",
+        severity="error",
+    ))
+    _append_visual_claim_once(plan.visual_claims, VisualClaim(
+        region="front of vehicle",
+        claim="front lights and windshield are visible",
+        visual_indicator="paired bright headlights on the nose and a transparent windshield panel above the hood",
+        severity="error",
+    ))
+    _append_visual_claim_once(plan.visual_claims, VisualClaim(
+        region="side view",
+        claim="requested wheel count and placement are visible",
+        visual_indicator="three wheel positions on the visible side for a six-wheel vehicle, with matching opposite-side wheel objects in scene data",
+        severity="error" if wheel_count == 6 else "warning",
+    ))
+    _append_visual_claim_once(plan.visual_claims, VisualClaim(
+        region="rear of vehicle",
+        claim="rear lights or tail marker details are visible",
+        visual_indicator="red tail light material on the rear surface, separate from the body color",
+        severity="warning",
+    ))
+
+    return plan
+
+
 def _parse_plan(subject: str, raw_json: str) -> BlenderPlan:
     data = json.loads(raw_json)
     parts = [
@@ -629,13 +877,14 @@ def _parse_plan(subject: str, raw_json: str) -> BlenderPlan:
         )
         for s in data.get("verification_steps", [])
     ]
-    return BlenderPlan(
+    plan = BlenderPlan(
         subject=subject,
         phases=phases,
         parts=parts,
         visual_claims=visual_claims,
         verification_steps=verification_steps,
     )
+    return _ensure_vehicle_detail_coverage(plan)
 
 
 def generate_plan(
@@ -657,8 +906,9 @@ def generate_plan(
             "══════════════════════════════════════════════\n"
             "REFERENCE IMAGES ARE ATTACHED — READ THEM FIRST\n"
             "══════════════════════════════════════════════\n"
-            "Image 1: silhouette block-out (primitive masses, clay shading)\n"
-            "Image 2: multi-view blueprint (front, side, rear, 3/4)\n\n"
+            "Image 1: initial concept render (palette, material, tactile texture, fine detail)\n"
+            "Image 2: silhouette block-out (primitive masses, clay shading only)\n"
+            "Image 3: multi-view blueprint/wireframe (side, 3/4, front, rear layout)\n\n"
             "MANDATORY before writing any JSON:\n"
             "  • Describe the Body's silhouette shape in words.\n"
             "  • State whether the body is OPEN (hollow, you can see inside)\n"
@@ -666,7 +916,10 @@ def generate_plan(
             "  • Estimate the X:Z proportion ratio from the silhouette.\n"
             "  • Identify where each part sits relative to the whole.\n\n"
             "All build_hints, vlm_criteria, and verification_steps MUST match\n"
-            "what you observe in these images. The subject name is just a label.\n"
+            "what you observe in these images. Use Image 1 for final material\n"
+            "colors, tactile texture, and fine semantic details; never treat\n"
+            "clay grey in Images 2-3 as final material evidence. The subject\n"
+            "name is just a label.\n"
             "DO NOT apply name-based shape assumptions.\n\n"
         )
         raw = call_gemini_text_with_images(
@@ -700,7 +953,7 @@ def generate_plan(
 
 def fallback_plan(subject: str) -> BlenderPlan:
     """Generic 7-phase plan used when dry_run=True or Gemini is unavailable."""
-    return BlenderPlan(
+    plan = BlenderPlan(
         subject=subject,
         phases=[
             BuildPhase(
@@ -944,3 +1197,4 @@ def fallback_plan(subject: str) -> BlenderPlan:
             ),
         ],
     )
+    return _ensure_vehicle_detail_coverage(plan)

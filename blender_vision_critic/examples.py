@@ -137,7 +137,7 @@ def run_make_workflow(
             "MapStageDoFn",
             MapStageDoFn(_cfg, image_path, log=log, progress_callback=progress_callback),
         )
-        reference_images = [
+        reference_images = [image_path] + [
             Path(r.image_path) for r in _res.elements
             if r.status == "ok" and r.image_path
         ]
