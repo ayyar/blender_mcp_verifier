@@ -4,11 +4,13 @@ from pathlib import Path
 
 from absl.testing import absltest
 
+from blender_vision_critic.models import Stage
 from blender_vision_critic.verifier import (
     aggregate_verification_runs,
     check_scene_part_integrity,
     compare_view_set,
     split_blueprint_sheet,
+    stage_claims,
     verification_score,
 )
 
@@ -63,6 +65,27 @@ class VerifierTest(absltest.TestCase):
                 self.assertEqual(image.size, (20, 20))
                 self.assertEqual(image.getpixel((10, 10)), colors[view])
 
+    def test_blueprint_stage_claims_require_layout_and_no_text(self):
+        claims = stage_claims(
+            Stage("04_blueprint_views", "prompt"),
+            "avocado car",
+            criteria_count=3,
+        )
+
+        self.assertTrue(any("top-left side view" in claim for claim in claims))
+        self.assertTrue(any("not swapped or duplicated" in claim for claim in claims))
+        self.assertTrue(any("no title" in claim.lower() for claim in claims))
+
+    def test_final_target_stage_claims_reject_primitive_kit(self):
+        claims = stage_claims(
+            Stage("07_final_low_poly_target", "prompt"),
+            "red sports car",
+            criteria_count=3,
+        )
+
+        self.assertTrue(any("not a stacked primitive-kit assembly" in claim for claim in claims))
+        self.assertTrue(any("floating trim" in claim for claim in claims))
+
     def test_compare_view_set_fails_any_bad_view(self):
         def fake_compare(*, render_path, reference_path, min_similarity):
             del reference_path, min_similarity
@@ -100,6 +123,25 @@ class VerifierTest(absltest.TestCase):
 
         self.assertAlmostEqual(result["mean_score"], 0.5)
         self.assertFalse(result["passed"])
+        self.assertLen(result["failed_claims"], 1)
+
+    def test_aggregate_verification_runs_fails_any_failed_claim_even_with_high_mean(self):
+        result = aggregate_verification_runs(
+            [
+                {
+                    "claims": [
+                        {"passed": True, "score": 10},
+                        {"passed": False, "score": 9},
+                        {"passed": True, "score": 10},
+                    ]
+                }
+            ],
+            granularity=10,
+        )
+
+        self.assertGreater(result["mean_score"], 0.8)
+        self.assertFalse(result["passed"])
+        self.assertLen(result["failed_claims"], 1)
 
     def test_verification_score_reads_new_aggregate_format(self):
         with tempfile.TemporaryDirectory() as tmp:

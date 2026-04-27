@@ -66,6 +66,41 @@ class PipelineTest(absltest.TestCase):
             self.assertEqual(manifest["ok_count"], 1)
             self.assertEqual(manifest["mean_verification_score"], 0.8)
 
+    def test_blueprint_stage_writes_split_view_files(self):
+        try:
+            from PIL import Image
+        except Exception:
+            self.skipTest("Pillow not installed")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            config = PipelineConfig(
+                subject="red sports car",
+                output_dir=Path(tmp),
+                dry_run=False,
+                verify_stages=False,
+                stages="04_blueprint_views",
+            )
+            image = Path(tmp) / "input.png"
+            image.write_bytes(b"fake")
+
+            def fake_image_edit(*, output_path, **_kwargs):
+                Image.new("RGB", (40, 40), (255, 255, 255)).save(output_path)
+
+            with mock.patch(
+                "blender_vision_critic.gemini_client.call_gemini_image_edit_with_client",
+                side_effect=fake_image_edit,
+            ):
+                manifest = run_wireframe_beam_pipeline(config, image, log=lambda _: None)
+
+            self.assertEqual(manifest["ok_count"], 1)
+            for filename in (
+                "blueprint_side.png",
+                "blueprint_three_quarter.png",
+                "blueprint_front.png",
+                "blueprint_rear.png",
+            ):
+                self.assertTrue((Path(tmp) / filename).exists(), filename)
+
 
 if __name__ == "__main__":
     absltest.main()

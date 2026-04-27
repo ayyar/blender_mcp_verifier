@@ -210,6 +210,57 @@ def compare_view_set(
 
 
 def stage_claims(stage: Stage, subject: str, criteria_count: int = 3) -> list[str]:
+    criteria_by_stage = {
+        "01_silhouette_blocks": [
+            f"The image is a clean primitive-mass block-out for a {subject}.",
+            "The image preserves the dominant silhouette and rough proportions of the input subject.",
+            "The image shows only large construction masses, with no text, title, labels, annotations, or decorative clutter.",
+            "The block-out is simple enough to model from a small number of shaped meshes, bevels, and cuts.",
+        ],
+        "02_extreme_low_poly_wireframe": [
+            f"The image is an extreme low-poly wireframe reference for a {subject}.",
+            "The image preserves the subject silhouette and primary design lines from the input.",
+            "Visible mesh edges sit on flat shaded faces; the result is not a photoreal render or painted illustration.",
+            "The image contains no text, title, labels, or annotations.",
+        ],
+        "03_medium_low_poly_wireframe": [
+            f"The image is a medium low-poly modeling reference for a {subject}.",
+            "The wireframe shows secondary topology such as bevel zones, openings, panel breaks, support attachment points, or surface-detail zones.",
+            "The subject proportions and camera-relative pose remain consistent with the input.",
+            "The image contains no text, title, labels, or annotations.",
+        ],
+        "04_blueprint_views": [
+            f"The image is a four-quadrant Blender blueprint sheet for a {subject}.",
+            "The quadrants are in the required order: top-left side view, top-right 3/4 view, bottom-left front view, bottom-right rear view.",
+            "Each quadrant shows a complete, distinct view of the same object; side/front/rear views are not swapped or duplicated.",
+            "The sheet contains no title, view labels, arrows, callouts, source filenames, or other text annotations.",
+            "The wireframe reveals topology loops, bevel zones, openings, attachment points, and surface-detail zones usable for mesh alignment.",
+        ],
+        "05_build_from_primitives": [
+            f"The image shows a temporary block-out scaffold for a {subject}, not a final mesh target.",
+            "Major masses are aligned to the blueprint silhouette and proportions.",
+            "The image avoids arbitrary primitive-kit clutter, loose decorative slats, floating trim, and unrelated helper objects.",
+            "The scaffold remains useful as a starting point for coherent shaped meshes.",
+            "The image contains no text, title, labels, or annotations.",
+        ],
+        "06_build_with_bevels_and_cuts": [
+            f"The image shows a coherent low-poly mesh pass for a {subject}.",
+            "Bevels, loop cuts, openings, panel/material slots, and surface details are integrated into shaped catalog parts.",
+            "The model does not read as unrelated cubes, cylinders, torus rings, or loose helper objects.",
+            "The mesh pass remains aligned to the blueprint silhouette and important attachment points.",
+            "The image contains no text, title, labels, or annotations.",
+        ],
+        "07_final_low_poly_target": [
+            f"The image is a final low-poly target reference for a {subject}.",
+            "The target reads as coherent shaped meshes aligned to the blueprint views, not a stacked primitive-kit assembly.",
+            "Markings, seams, grooves, and panel lines are embedded as mesh/material detail rather than separate floating trim.",
+            "The final target preserves the subject silhouette, proportions, important parts, and simplified materials.",
+            "The image contains no text, title, labels, or annotations.",
+        ],
+    }
+    if stage.name in criteria_by_stage:
+        return criteria_by_stage[stage.name]
+
     criteria = [
         f"The image is a useful modeling reference for a {subject}.",
         "The image follows the requested stage style or abstraction level.",
@@ -363,6 +414,7 @@ def aggregate_verification_runs(runs: list[dict], *, granularity: int) -> dict:
     if not runs:
         return {"passed": False, "runs": [], "mean_score": None}
     scores = []
+    failed_claims = []
     for run in runs:
         for claim in run.get("claims", []):
             if not isinstance(claim, dict):
@@ -376,11 +428,13 @@ def aggregate_verification_runs(runs: list[dict], *, granularity: int) -> dict:
                 score = 0.0
             if not claim.get("passed", False):
                 score *= 0.5
+                failed_claims.append(claim)
             scores.append(score)
     mean_score = sum(scores) / len(scores) if scores else None
     return {
-        "passed": bool(mean_score is not None and mean_score >= 0.6),
+        "passed": bool(mean_score is not None and mean_score >= 0.6 and not failed_claims),
         "mean_score": mean_score,
+        "failed_claims": failed_claims,
         "runs": runs,
     }
 

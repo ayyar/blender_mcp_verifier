@@ -29,6 +29,25 @@ class StageSelectionTest(absltest.TestCase):
         with self.assertRaises(SystemExit):
             select_stages(stages, stage_names="missing", max_stages=None)
 
+    def test_blueprint_prompt_requires_exact_layout_without_text(self):
+        stage = [
+            stage for stage in iter_stages("red sports car", "reduce")
+            if stage.name == "04_blueprint_views"
+        ][0]
+
+        self.assertIn("top-left: side view", stage.prompt)
+        self.assertIn("bottom-left: front view", stage.prompt)
+        self.assertIn("Do not duplicate a front view in the side slot", stage.prompt)
+        self.assertIn("NO TEXT. NO LABELS. NO ANNOTATIONS. NO TITLE.", stage.prompt)
+
+    def test_build_up_prompts_reject_final_primitive_kit(self):
+        prompts = {stage.name: stage.prompt for stage in iter_stages("red sports car", "build")}
+
+        self.assertIn("TEMPORARY Blender block-out", prompts["05_build_from_primitives"])
+        self.assertIn("not the final mesh", prompts["05_build_from_primitives"])
+        self.assertIn("not a collection of unrelated cubes", prompts["06_build_with_bevels_and_cuts"])
+        self.assertIn("rather than separate floating trim", prompts["07_final_low_poly_target"])
+
 
 if __name__ == "__main__":
     absltest.main()

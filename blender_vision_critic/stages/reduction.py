@@ -48,11 +48,15 @@ angles in this exact 2x2 layout:
   top-right: 3/4 view
   bottom-left: front view
   bottom-right: rear view
+Each quadrant must contain one complete, distinct view of the same object.
+Do not duplicate a front view in the side slot, do not crop off either end of
+the object, and do not swap the side/front/rear positions.
 Use low-poly clay shading, crisp black wireframe edges, and a faint grid.
 The wireframe should reveal topology loops, bevel zones, panel seams, support
 attachment points, wheel/leg placement, openings, and surface-detail zones that
 a Blender agent can use as mesh-alignment hints.
-NO TEXT. NO LABELS. NO ANNOTATIONS. Pure geometry and construction lines only.
+NO TEXT. NO LABELS. NO ANNOTATIONS. NO TITLE. Pure geometry and construction
+lines only; view identity must come from the camera angle, not printed words.
 The four views should tile cleanly in one image with thin divider lines.""",
         ),
     ]

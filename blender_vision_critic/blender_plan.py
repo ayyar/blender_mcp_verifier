@@ -600,7 +600,21 @@ def _strip_fences(text: str) -> str:
 
 
 def _repair_json(text: str) -> str:
-    """Escape literal newlines/tabs inside JSON string values."""
+    """Attempt to repair malformed JSON from the model.
+
+    First tries json_repair (handles truncation, missing commas, trailing
+    commas, etc.), then falls back to escaping literal newlines/tabs inside
+    string values.
+    """
+    try:
+        import json_repair  # type: ignore
+        repaired = json_repair.repair_json(text, return_objects=False)
+        if repaired and repaired != "{}":
+            return repaired
+    except Exception:
+        pass
+
+    # Fallback: escape literal newlines/tabs inside string values
     result = []
     in_string = False
     escape_next = False
@@ -624,6 +638,10 @@ def _repair_json(text: str) -> str:
 
 
 _VEHICLE_TERMS = re.compile(r"\b(car|vehicle|buggy|truck|rover|jeep|cart|van)\b", re.I)
+_BLADE_WEAPON_TERMS = re.compile(
+    r"\b(katana|sword|sabre|saber|blade|dao|wakizashi|tanto|knife|dagger)\b",
+    re.I,
+)
 
 
 def _wheel_count_from_subject(subject: str) -> Optional[int]:
@@ -817,8 +835,182 @@ def _ensure_vehicle_detail_coverage(plan: BlenderPlan) -> BlenderPlan:
     return plan
 
 
+def _ensure_blade_weapon_detail_coverage(plan: BlenderPlan) -> BlenderPlan:
+    """Add deterministic continuity/detail checks for blade weapon subjects.
+
+    Long weapons are a known blind spot for generic visual checks: a render can
+    contain a blade, guard, and handle while the blade misses the guard aperture
+    or grip wrap floats as unrelated slats. These checks make those attachment
+    and surface-detail requirements explicit even when the live planner is
+    unavailable and the workflow falls back to a generic scaffold.
+    """
+    if not _BLADE_WEAPON_TERMS.search(plan.subject):
+        return plan
+
+    parts = plan.parts
+
+    def add_part_if_missing(
+        name: str,
+        terms: tuple[str, ...],
+        connects_to: list[str],
+        color: str,
+        texture: str,
+        *,
+        atomic: bool = True,
+        detail: str = "",
+        allowed_detail_objects: list[str] | None = None,
+    ) -> None:
+        if not _has_matching_part(parts, terms):
+            parts.append(PartSpec(
+                name=name,
+                connects_to=connects_to,
+                color_hint=color,
+                texture_hint=texture,
+                atomic=atomic,
+                detail_policy=detail or "shape and markings are integrated into this part; no loose placeholder geometry",
+                allowed_detail_objects=allowed_detail_objects or [],
+            ))
+
+    body_name = "Body"
+    if not parts:
+        parts.append(PartSpec(
+            name="Body",
+            connects_to=["Secondary"],
+            color_hint="#8E9696",
+            texture_hint="curved satin steel blade with visible sharpened edge",
+            atomic=False,
+            detail_policy="blade curvature, bevels, cutting edge, fuller/hamon lines, and tip geometry must be aligned to the blade surface",
+            allowed_detail_objects=[
+                "bright_edge_segment_*",
+                "wavy_hamon_temper_line_on_blade",
+                "subtle_folded_steel_grain_*",
+            ],
+        ))
+
+    add_part_if_missing(
+        "Secondary",
+        ("guard", "tsuba", "crossguard", "secondary"),
+        ["Body", "Handle"],
+        "#B9862D",
+        "round metal guard with visible aperture and fittings",
+        atomic=False,
+        detail="guard decorations/openwork are embedded on the guard face and must not hide blade continuity",
+        allowed_detail_objects=[
+            "tsuba_*",
+            "raised_gold_tsuba_rivet_*",
+        ],
+    )
+    add_part_if_missing(
+        "Handle",
+        ("handle", "grip", "tsuka", "hilt"),
+        ["Secondary", "Pommel"],
+        "#5B2B85",
+        "wrapped purple grip",
+        atomic=False,
+        detail="wrap conforms to the cylindrical grip surface; no comb-like slats or floating straps",
+        allowed_detail_objects=[
+            "conforming_*_wrap_*",
+            "embedded_ray_skin_diamond_*",
+            "flush_red_menuki_accent_*",
+        ],
+    )
+    add_part_if_missing(
+        "BladeTang",
+        ("tang", "habaki", "collar", "seppa"),
+        ["Body", "Secondary", "Handle"],
+        "#C19138",
+        "metal collar/tang visibly bridging blade, guard, and grip",
+        atomic=True,
+        detail="a visible neck or tang passes through the guard so the blade is not detached",
+    )
+    add_part_if_missing(
+        "Pommel",
+        ("pommel", "kashira", "endcap"),
+        ["Handle"],
+        "#B9862D",
+        "metal end cap attached to the handle",
+        atomic=True,
+        detail="end cap touches the grip end with no gap",
+    )
+
+    for phase in plan.phases:
+        if phase.name == "secondary_masses":
+            _append_unique(
+                phase.vlm_criteria,
+                "Side and 3/4 views: blade, guard/tsuba, handle, collar/tang, and pommel are all present and aligned along one continuous weapon axis.",
+            )
+        elif phase.name in ("joint_coherence", "geometry_quality"):
+            _append_unique(
+                phase.vlm_criteria,
+                "The blade visibly passes through or into the guard/collar; there is no vertical offset, floating gap, or broken guard/blade junction.",
+            )
+            _append_unique(
+                phase.vlm_criteria,
+                "Handle wrap conforms to the grip surface as bands or helical wraps; it is not a row of disconnected comb-like slats.",
+            )
+        elif phase.name in ("material_colors", "material_slots"):
+            _append_unique(
+                phase.vlm_criteria,
+                "Blade steel, guard/collar metal, wrapped grip, and pommel have distinct materials and colors.",
+            )
+
+    target_parts = [
+        part.name for part in parts
+        if _part_name_matches(part, (
+            "body", "blade", "guard", "tsuba", "secondary", "handle",
+            "grip", "tsuka", "tang", "habaki", "collar", "pommel", "kashira",
+        ))
+    ]
+    if target_parts:
+        _append_step_once(plan.verification_steps, VerificationStep(
+            id="blade_weapon_continuity",
+            name="Blade weapon continuity",
+            kind="continuity",
+            target_parts=target_parts,
+            views=["side", "front", "3/4"],
+            depends_on=[],
+            evidence=["render", "vlm", "bpy_scene", "object_mask"],
+            claims=[
+                "The blade centerline enters the guard/collar and remains coaxial with the handle.",
+                "The guard touches both the blade/collar and the handle with no visible impossible gap.",
+                "The grip wrap lies on the handle surface instead of protruding as floating slats.",
+                "The pommel is attached to the handle end.",
+            ],
+            max_retries=3,
+        ))
+
+    _append_visual_claim_once(plan.visual_claims, VisualClaim(
+        region="guard and blade junction",
+        claim="blade, collar, and guard are visibly connected and aligned",
+        visual_indicator="the blade neck passes through the guard/collar without a vertical gap or offset",
+        severity="error",
+    ))
+    _append_visual_claim_once(plan.visual_claims, VisualClaim(
+        region="handle grip",
+        claim="wrap detail conforms to the cylindrical handle",
+        visual_indicator="black/purple wrap bands follow the grip surface rather than forming detached teeth or slats",
+        severity="error",
+    ))
+    _append_visual_claim_once(plan.visual_claims, VisualClaim(
+        region="overall side silhouette",
+        claim="weapon reads as one continuous katana-like object",
+        visual_indicator="handle, guard, collar, blade, curved tip, and pommel align along one continuous silhouette",
+        severity="error",
+    ))
+
+    return plan
+
+
+def _ensure_subject_detail_coverage(plan: BlenderPlan) -> BlenderPlan:
+    plan = _ensure_vehicle_detail_coverage(plan)
+    plan = _ensure_blade_weapon_detail_coverage(plan)
+    return plan
+
+
 def _parse_plan(subject: str, raw_json: str) -> BlenderPlan:
     data = json.loads(raw_json)
+    if not isinstance(data, dict):
+        raise TypeError(f"plan root must be a JSON object, got {type(data).__name__}")
     parts = [
         PartSpec(
             name=pt["name"],
@@ -884,7 +1076,7 @@ def _parse_plan(subject: str, raw_json: str) -> BlenderPlan:
         visual_claims=visual_claims,
         verification_steps=verification_steps,
     )
-    return _ensure_vehicle_detail_coverage(plan)
+    return _ensure_subject_detail_coverage(plan)
 
 
 def generate_plan(
@@ -1197,4 +1389,4 @@ def fallback_plan(subject: str) -> BlenderPlan:
             ),
         ],
     )
-    return _ensure_vehicle_detail_coverage(plan)
+    return _ensure_subject_detail_coverage(plan)

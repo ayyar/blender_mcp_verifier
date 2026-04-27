@@ -196,6 +196,23 @@ class BlenderPlanPromptTest(absltest.TestCase):
         self.assertIn("Wheel_BR", part_names)
         self.assertTrue(any(step.id == "vehicle_detail_visibility" for step in plan.verification_steps))
 
+    def test_fallback_katana_plan_has_continuity_contract(self):
+        plan = blender_plan.fallback_plan("ninja gaiden katana")
+
+        part_names = {part.name for part in plan.parts}
+        self.assertIn("Body", part_names)
+        self.assertIn("Secondary", part_names)
+        self.assertIn("Handle", part_names)
+        self.assertIn("BladeTang", part_names)
+        self.assertIn("Pommel", part_names)
+        self.assertTrue(any(step.id == "blade_weapon_continuity" for step in plan.verification_steps))
+        self.assertTrue(any("guard and blade junction" in claim.region for claim in plan.visual_claims))
+        self.assertTrue(any("wrap detail conforms" in claim.claim for claim in plan.visual_claims))
+
+    def test_parse_plan_rejects_non_object_json_root(self):
+        with self.assertRaisesRegex(TypeError, "plan root must be a JSON object"):
+            blender_plan._parse_plan("bad model output", "[]")
+
 
 if __name__ == "__main__":
     absltest.main()

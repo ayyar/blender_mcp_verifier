@@ -10,7 +10,11 @@ from blender_vision_critic.config import PipelineConfig
 from blender_vision_critic.manifest import write_manifest, write_prompt_plan
 from blender_vision_critic.models import Stage, StageResult
 from blender_vision_critic.stages import iter_stages, select_stages
-from blender_vision_critic.verifier import stage_claims, verify_image_claims
+from blender_vision_critic.verifier import (
+    split_blueprint_sheet,
+    stage_claims,
+    verify_image_claims,
+)
 
 
 class PCollection:
@@ -94,6 +98,8 @@ class MapStageDoFn(PTransform):
                 model=self.config.model,
                 env_file=self.config.env_file,
             )
+            if stage.name == "04_blueprint_views":
+                split_blueprint_sheet(output_path, self.config.output_dir)
             wrote_verification = None
             if self.config.verify_stages:
                 self.log(f"[MapStageDoFn] verify {stage.name} -> {verification_path}")
